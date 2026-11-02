@@ -6,6 +6,27 @@ from ._spatial_prepare import (
     build_spatial_neighbors,
     prepare_spatial_clusters,
 )
+from ._spatial_lfc import (
+    ALLOWED_PROTOCOLS,
+    PROTOCOL_PERTURBMAP,
+    PROTOCOL_SPAC,
+    REF_DISJOINT_REPORTED,
+    REF_HARNESS_NICHE,
+    SpatialLFCBenchmarker,
+    SpatialLFCTask,
+)
+from ._spatial_lfc_io import (
+    load_tasks_from_fixture_dir,
+    task_from_pm_seen_npz,
+    task_from_pm_unseen_npz,
+    task_from_spac_seen_npz,
+)
+from ._spatial_lfc_naive import (
+    NAIVE_METHOD_KEYS,
+    SpacSeenNaiveInputs,
+    augment_task_with_naive,
+    naive_predictions_spac_seen,
+)
 from ._swap import SwapSpec, make_swap_specs, summarize_swap_specs
 from ._plot_tables import (
     combine_benchmark_results_for_funkyheatmap,
@@ -33,6 +54,21 @@ __all__ = [
     "SpatialClusteringPrepare",
     "prepare_spatial_clusters",
     "build_spatial_neighbors",
+    "SpatialLFCBenchmarker",
+    "SpatialLFCTask",
+    "PROTOCOL_PERTURBMAP",
+    "PROTOCOL_SPAC",
+    "ALLOWED_PROTOCOLS",
+    "REF_DISJOINT_REPORTED",
+    "REF_HARNESS_NICHE",
+    "load_tasks_from_fixture_dir",
+    "task_from_pm_seen_npz",
+    "task_from_pm_unseen_npz",
+    "task_from_spac_seen_npz",
+    "SpacSeenNaiveInputs",
+    "NAIVE_METHOD_KEYS",
+    "naive_predictions_spac_seen",
+    "augment_task_with_naive",
     "BenchmarkTemplate",
     "BenchmarkMode",
     "infer_template",

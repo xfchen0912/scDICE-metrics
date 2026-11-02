@@ -1,0 +1,96 @@
+{
+  "protocol_id": "perturbmap_lfc_v1",
+  "reference_modes": [
+    "disjoint_reported",
+    "harness_niche_control"
+  ],
+  "source": "CONCERT score_perturbmap.py smoke (NAS, one-time freeze)",
+  "frozen_at_utc": "2026-10-28T07:41:05.106428+00:00",
+  "nas_concert_data_dir": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID35290801_Cell2022_Dhainaut-Perturb-map/CONCERT_data",
+  "source_artifacts": {
+    "pm_seen_rescored_per_record.csv": {
+      "path": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID35290801_Cell2022_Dhainaut-Perturb-map/CONCERT_data/runs/perturbmap_results_smoke/pm_seen_rescored_per_record.csv",
+      "sha256": "99bb233cf473f96e1bce341b81a07e0a773e268fcba215fa92c72bc69376671a"
+    },
+    "eval_panel.json": {
+      "path": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID35290801_Cell2022_Dhainaut-Perturb-map/CONCERT_data/perturbmap/prepared/benchmark/eval_panel.json",
+      "sha256": "2adfd9b9cd8b15637128faedf865d3dd394d178b30d61c7fbb5d576514f51ec9"
+    }
+  },
+  "eval_panel_n_selected": 2,
+  "seen_record_slices": [
+    {
+      "record": {
+        "method": "concert",
+        "gene": "Jak2",
+        "slide": "0",
+        "niche_key": "5:1",
+        "n_scored_genes": 1053,
+        "lfc_spearman_harness": 0.0020008323293084,
+        "lfc_dist_harness": 4.135828231970036,
+        "lfc_spearman": 0.004763165396927,
+        "lfc_dist": 4.41106113896864
+      },
+      "pred_slice": {
+        "gene": "Jak2",
+        "niche_key": "5:1"
+      },
+      "source_model_lfc": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID35290801_Cell2022_Dhainaut-Perturb-map/CONCERT_data/runs/perturb_map_seen_eval_smoke/seen_pert/slide_0/model_lfc.json",
+      "obs_npz": "slide_0__Jak2__5-1.npz"
+    },
+    {
+      "record": {
+        "method": "concert",
+        "gene": "Tgfbr2",
+        "slide": "0",
+        "niche_key": "13:2",
+        "n_scored_genes": 1053,
+        "lfc_spearman_harness": 0.0793544266914936,
+        "lfc_dist_harness": 6.5719099021002965,
+        "lfc_spearman": 0.1661621028580862,
+        "lfc_dist": 5.386402495636455
+      },
+      "pred_slice": {
+        "gene": "Tgfbr2",
+        "niche_key": "13:2"
+      },
+      "source_model_lfc": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID35290801_Cell2022_Dhainaut-Perturb-map/CONCERT_data/runs/perturb_map_seen_eval_smoke/seen_pert/slide_0/model_lfc.json",
+      "obs_npz": "slide_0__Tgfbr2__13-2.npz"
+    },
+    {
+      "record": {
+        "method": "concert",
+        "gene": "Tgfbr2",
+        "slide": "0",
+        "niche_key": "1:0",
+        "n_scored_genes": 1053,
+        "lfc_spearman_harness": 0.1906769938655677,
+        "lfc_dist_harness": 4.343809495758654,
+        "lfc_spearman": 0.1819606038370693,
+        "lfc_dist": 4.319338560267078
+      },
+      "pred_slice": {
+        "gene": "Tgfbr2",
+        "niche_key": "1:0"
+      },
+      "source_model_lfc": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID35290801_Cell2022_Dhainaut-Perturb-map/CONCERT_data/runs/perturb_map_seen_eval_smoke/seen_pert/slide_0/model_lfc.json",
+      "obs_npz": "slide_0__Tgfbr2__1-0.npz"
+    }
+  ],
+  "cross_slide_smoke_rows": [
+    {
+      "section": 1,
+      "perturbation": "Ifngr2",
+      "lfc_spearman": -0.0331019059383212,
+      "lfc_rmse": 2.7726357112962505,
+      "niche_key": NaN
+    },
+    {
+      "section": 1,
+      "perturbation": "Tgfbr2",
+      "lfc_spearman": 0.1061266048675951,
+      "lfc_rmse": 1.8217392215862729,
+      "niche_key": NaN
+    }
+  ]
+}

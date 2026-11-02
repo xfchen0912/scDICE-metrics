@@ -1,0 +1,53 @@
+{
+  "protocol_id": "spacseq_precomputed_lfc_v1",
+  "source": "CONCERT score_spacseq.py smoke (NAS, one-time freeze)",
+  "frozen_at_utc": "2026-10-28T11:05:09.433139+00:00",
+  "nas_concert_data_dir": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID42190664_Cell2026_SPACseq/CONCERT",
+  "source_artifacts": {
+    "spac_seen_lfc_dist_per_record.csv": {
+      "path": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID42190664_Cell2026_SPACseq/CONCERT/runs/spacseq_results_smoke/spac_seen_lfc_dist_per_record.csv",
+      "sha256": "bc920c8e41e34a80fc59f819ad67b44885fe89711ecdc6a4d96692808653f6e8"
+    }
+  },
+  "seen_record_slices": [
+    {
+      "record": {
+        "method": "concert_seen",
+        "gene": "Agr3",
+        "slide": "1-1",
+        "niche_key": "15",
+        "n_scored_genes": 905,
+        "lfc_spearman": 0.024103403184377422,
+        "lfc_dist": 5.668681233705675
+      },
+      "eval_unit_dir": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID42190664_Cell2026_SPACseq/CONCERT/runs/spac_seq_seen_eval_smoke/patch/slide_1-1",
+      "obs_npz": "slide_1-1__Agr3__niche_15.npz"
+    },
+    {
+      "record": {
+        "method": "concert_seen",
+        "gene": "App",
+        "slide": "1-1",
+        "niche_key": "21",
+        "n_scored_genes": 905,
+        "lfc_spearman": -0.02918304739892525,
+        "lfc_dist": 6.093572431739198
+      },
+      "eval_unit_dir": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID42190664_Cell2026_SPACseq/CONCERT/runs/spac_seq_seen_eval_smoke/patch/slide_1-1",
+      "obs_npz": "slide_1-1__App__niche_21.npz"
+    },
+    {
+      "record": {
+        "method": "concert_seen",
+        "gene": "App",
+        "slide": "1-1",
+        "niche_key": "27",
+        "n_scored_genes": 905,
+        "lfc_spearman": 0.1745041529279162,
+        "lfc_dist": 5.7075937845469955
+      },
+      "eval_unit_dir": "/mnt/TrueNas/project/chenxufeng/Data/Perturb_Data/spatial/PMID42190664_Cell2026_SPACseq/CONCERT/runs/spac_seq_seen_eval_smoke/patch/slide_1-1",
+      "obs_npz": "slide_1-1__App__niche_27.npz"
+    }
+  ]
+}
