@@ -1,0 +1,100 @@
+import numpy as np
+import pytest
+
+import scdice_metrics
+
+
+def _structured_latent_pair(*, entangled: bool, seed: int = 0):
+    rng = np.random.default_rng(seed)
+    n = 160
+    factor_a = np.repeat([0, 1], n // 2)
+    factor_b = np.tile(np.repeat([0, 1], n // 4), 2)
+
+    if entangled:
+        signal_a = np.column_stack([factor_a, factor_b])
+        signal_b = np.column_stack([factor_a, factor_b])
+        block_a = signal_a + rng.normal(scale=0.08, size=signal_a.shape)
+        block_b = signal_b + rng.normal(scale=0.08, size=signal_b.shape)
+    else:
+        block_a = factor_a[:, None] + rng.normal(scale=0.05, size=(n, 1))
+        block_b = factor_b[:, None] + rng.normal(scale=0.05, size=(n, 1))
+
+    factors = {"factor_a": factor_a, "factor_b": factor_b}
+    blocks = {"block_a": block_a, "block_b": block_b}
+    alignment = {"block_a": "factor_a", "block_b": "factor_b"}
+    return blocks, factors, alignment
+
+
+def test_smi_binary_signal_beats_noise():
+    rng = np.random.default_rng(0)
+    y = np.repeat([0, 1], 100)
+    signal = scdice_metrics.smi(y[:, None].astype(float), y, estimator="histogram", random_state=0)["smi"]
+    noise = scdice_metrics.smi(rng.normal(size=(200, 1)), y, estimator="histogram", random_state=0)["smi"]
+    assert signal > noise
+
+
+def test_smi_constant_target_is_nan():
+    y = np.zeros(40, dtype=int)
+    latent = np.random.randn(40, 2)
+    out = scdice_metrics.smi(latent, y, estimator="histogram")
+    assert np.isnan(out["smi"])
+    assert np.isnan(out["mi_bits"])
+    assert out["h_bits"] == 0.0
+
+
+def test_concat_mig_disjoint_beats_entangled():
+    blocks_good, factors, alignment = _structured_latent_pair(entangled=False)
+    blocks_bad, _, _ = _structured_latent_pair(entangled=True)
+
+    good = scdice_metrics.concat_mig(
+        blocks_good,
+        factors,
+        alignment,
+        estimator="histogram",
+        random_state=0,
+    )
+    bad = scdice_metrics.concat_mig(
+        blocks_bad,
+        factors,
+        alignment,
+        estimator="histogram",
+        random_state=0,
+    )
+    assert good["concat_mig"] > bad["concat_mig"]
+    assert np.all(good["gap_per_target"] > bad["gap_per_target"])
+
+
+def test_mi_matrix_smi_diagonal_dominates_when_disjoint():
+    blocks, factors, alignment = _structured_latent_pair(entangled=False)
+    out = scdice_metrics.mi_matrix_smi(
+        blocks,
+        factors,
+        block_ids=["block_a", "block_b"],
+        factor_names=["factor_a", "factor_b"],
+        estimator="histogram",
+        random_state=0,
+    )
+    M = out["mi_matrix"]
+    assert M[0, 0] > M[0, 1]
+    assert M[1, 1] > M[1, 0]
+
+    nsg = scdice_metrics.aligned_specificity_from_matrix(
+        M,
+        block_ids=out["block_ids"],
+        factor_names=out["factor_names"],
+        alignment=alignment,
+    )
+    assert nsg["NSG"] > 0.0
+
+
+def test_concat_mig_returns_metadata():
+    blocks, factors, alignment = _structured_latent_pair(entangled=False)
+    out = scdice_metrics.concat_mig(
+        blocks,
+        factors,
+        alignment,
+        estimator="histogram",
+        random_state=0,
+    )
+    assert out["estimator"] == "histogram"
+    assert set(out) >= {"concat_mig", "block_ids", "factor_names", "gap_per_target"}

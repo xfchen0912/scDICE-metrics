@@ -25,6 +25,12 @@ _METRIC_EXPORTS = {
     "encode_factors", "fairness_leakage", "graph_connectivity", "hom",
     "isolated_labels", "kbet", "kbet_per_label", "clisi_knn", "ilisi_knn",
     "lisi_knn", "mig", "mixed_ksg_mi", "mixed_ksg_mig",
+    "aligned_specificity_from_matrix", "concat_mig", "concat_mig_from_components",
+    "concat_mig_scores", "conditional_concat_mig", "conditional_concat_mig_scores", "conditional_smi",
+    "estimate_mi_bits", "factor_entropy_bits", "mi_bits_classifier", "mi_bits_histogram",
+    "mi_bits_mixed_ksg", "mi_matrix_aggregate_scores", "mi_matrix_smi", "smi", "smi_from_factors",
+    "specificity_gap_scores",
+    "specificity_gap", "summarize_mi_matrix",
     "nmi_ari_cluster_labels_kmeans", "nmi_ari_cluster_labels_leiden",
     "pcr_comparison", "pas", "spatial_cluster_labels_kmeans",
     "spatial_cluster_labels_leiden", "spatial_cluster_labels_from_spatial_coords",
@@ -43,7 +49,27 @@ _METRIC_EXPORTS = {
     "silhouette_label", "bras",
 }
 
-__all__ = ["utils", "nearest_neighbors", *sorted(_METRIC_EXPORTS), "settings"]
+_DECOMPOSITION_EXPORTS = {
+    "ContributionAdapter", "ContributionSet", "DecompositionComparisonReport",
+    "InterventionAdapter", "InterventionSet", "LabeledComponent",
+    "OrthogonalComponentSet", "PerturbationDecompositionResult",
+    "PerturbationResponseData", "ResponseDecompositionResult", "ResponseGrid",
+    "SplitHalfDecompositionResult", "SyntheticResponseGrid",
+    "build_orthogonal_component_set", "compare_diagnostic_alignment",
+    "compare_response_grids", "expand_component",
+    "from_response_decomposition_result", "generate_synthetic_response_grid",
+    "orthogonal_response_decomposition", "perturbation_decomposition",
+    "prepare_perturbation_responses", "response_decomposition",
+    "split_half_perturbation_decomposition", "three_factor_decomposition",
+}
+
+__all__ = [
+    "utils",
+    "nearest_neighbors",
+    *sorted(_DECOMPOSITION_EXPORTS),
+    *sorted(_METRIC_EXPORTS),
+    "settings",
+]
 
 
 def __getattr__(name: str):
@@ -66,6 +92,8 @@ def __getattr__(name: str):
         value.verbosity = logging.INFO
     elif name in _METRIC_EXPORTS:
         value = getattr(import_module(".metrics", __name__), name)
+    elif name in _DECOMPOSITION_EXPORTS:
+        value = getattr(import_module(".decomposition", __name__), name)
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = value

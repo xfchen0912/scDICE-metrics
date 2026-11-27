@@ -44,7 +44,21 @@ _SPATIAL_LABELS = "spatial_labels"
 _BATCH = "batch"
 _X_PRE = "X_pre"
 _DISENTANGLEMENT_FACTORS = "disentanglement_factors"
+_STRUCTURED_BLOCKS = "scdice_latent_blocks"
+_STRUCTURED_ALIGNMENT = "scdice_disentanglement_alignment"
+_STRUCTURED_CONDITIONING = "scdice_disentanglement_conditioning"
 _LEAKAGE_TARGET = "leakage_target"
+_DISENTANGLEMENT_FN_ALIASES = {
+    "concat_mig": "concat_mig_scores",
+    "specificity_gap": "specificity_gap_scores",
+    "mi_matrix_aggregates": "mi_matrix_aggregate_scores",
+    "conditional_concat_mig": "conditional_concat_mig_scores",
+}
+_STRUCTURED_DISENTANGLEMENT_FLAGS = (
+    "concat_mig",
+    "specificity_gap",
+    "conditional_concat_mig",
+)
 _SPATIAL_CLUSTER = "spatial_cluster"
 _SPATIAL_COORDS = "spatial_coords"
 _SPATIAL_NEIGHBORS = "spatial_neighbor_res"
@@ -81,6 +95,14 @@ metric_name_cleaner = {
     "fairness_leakage_demographic_parity_difference": "Demographic parity difference",
     "fairness_leakage_demographic_parity_ratio": "Demographic parity ratio",
     "fairness_leakage_equalized_odds_difference": "Equalized odds difference",
+    "concat_mig_concat_mig": "Structured concatMIG",
+    "concat_mig_mean_retention_smi": "Structured mean retention SMI",
+    "concat_mig_mean_leakage_smi": "Structured mean leakage SMI",
+    "specificity_gap_specificity_gap": "Specificity gap (NSG)",
+    "mi_matrix_aggregates_MSAS": "MI matrix MSAS",
+    "mi_matrix_aggregates_LMS_matched_mean": "MI matrix LMS",
+    "mi_matrix_aggregates_MIG": "MI matrix MIG",
+    "conditional_concat_mig_conditional_concat_mig": "Conditional concatMIG",
     "hom": "HOM",
     "com": "COM",
     "chaos": "CHAOS",
@@ -143,6 +165,15 @@ class Disentanglement:
     mixed_ksg_mig: MetricType = True
     classifier_attribute_gap: MetricType = True
     fairness_leakage: MetricType = False
+    concat_mig: MetricType = False
+    specificity_gap: MetricType = False
+    mi_matrix_aggregates: MetricType = False
+    conditional_concat_mig: MetricType = False
+
+
+def _structured_disentanglement_flags_enabled(disentanglement_metrics: Disentanglement) -> bool:
+    cfg = asdict(disentanglement_metrics)
+    return any(cfg.get(name) for name in _STRUCTURED_DISENTANGLEMENT_FLAGS)
 
 
 @dataclass(frozen=True)
@@ -220,6 +251,33 @@ def _call_metric_chaos(ad: AnnData, fn: Callable[..., Any]) -> float:
     return chaos_fn(ad.obs[_SPATIAL_CLUSTER], ad.obsm[_SPATIAL_COORDS], **kwargs)
 
 
+def _call_concat_mig_scores(ad: AnnData, fn: Callable[..., Any]) -> dict[str, float]:
+    return fn(ad.uns[_STRUCTURED_BLOCKS], ad.uns[_DISENTANGLEMENT_FACTORS], ad.uns[_STRUCTURED_ALIGNMENT])
+
+
+def _call_specificity_gap_scores(ad: AnnData, fn: Callable[..., Any]) -> dict[str, float]:
+    return fn(ad.uns[_STRUCTURED_BLOCKS], ad.uns[_DISENTANGLEMENT_FACTORS], ad.uns[_STRUCTURED_ALIGNMENT])
+
+
+def _call_conditional_concat_mig_scores(ad: AnnData, fn: Callable[..., Any]) -> dict[str, float]:
+    return fn(
+        ad.uns[_STRUCTURED_BLOCKS],
+        ad.uns[_DISENTANGLEMENT_FACTORS],
+        ad.uns[_STRUCTURED_ALIGNMENT],
+        ad.uns[_STRUCTURED_CONDITIONING],
+    )
+
+
+def _call_mi_matrix_aggregate_scores(ad: AnnData, fn: Callable[..., Any]) -> dict[str, float]:
+    if _STRUCTURED_BLOCKS in ad.uns:
+        return fn(
+            ad.uns[_STRUCTURED_BLOCKS],
+            ad.uns[_DISENTANGLEMENT_FACTORS],
+            alignment=ad.uns.get(_STRUCTURED_ALIGNMENT),
+        )
+    return fn(ad.X, ad.uns[_DISENTANGLEMENT_FACTORS])
+
+
 class MetricAnnDataAPI(Enum):
     """Specification of the AnnData API for a metric."""
 
@@ -237,6 +295,10 @@ class MetricAnnDataAPI(Enum):
     mixed_ksg_mig = lambda ad, fn: fn(ad.X, ad.uns[_DISENTANGLEMENT_FACTORS])
     classifier_attribute_gap = lambda ad, fn: fn(ad.X, ad.uns[_DISENTANGLEMENT_FACTORS])
     fairness_leakage = lambda ad, fn: fn(ad.X, ad.uns[_DISENTANGLEMENT_FACTORS], ad.obs[_LEAKAGE_TARGET])
+    concat_mig = _call_concat_mig_scores
+    specificity_gap = _call_specificity_gap_scores
+    mi_matrix_aggregates = _call_mi_matrix_aggregate_scores
+    conditional_concat_mig = _call_conditional_concat_mig_scores
     hom = lambda ad, fn: fn(ad.obs[_SPATIAL_LABELS], ad.obs[_SPATIAL_CLUSTER])
     com = lambda ad, fn: fn(ad.obs[_SPATIAL_LABELS], ad.obs[_SPATIAL_CLUSTER])
     spatial_ari = lambda ad, fn: fn(ad.obs[_SPATIAL_LABELS], ad.obs[_SPATIAL_CLUSTER])
@@ -343,6 +405,10 @@ class Benchmarker:
         disentanglement_metrics: Disentanglement | None = None,
         spatial_clustering_metrics: SpatialClustering | None = None,
         disentanglement_factor_keys: list[str] | None = None,
+        disentanglement_layout: str = "unstructured",
+        disentanglement_latent_block_obsm_keys: dict[str, str] | None = None,
+        disentanglement_block_factor_map: dict[str, str] | None = None,
+        disentanglement_conditioning: dict[str, list[str]] | None = None,
         leakage_target_key: str | None = None,
         spatial_cluster_key: str | dict[str, str] | None = None,
         spatial_label_key: str | None = None,
@@ -364,6 +430,10 @@ class Benchmarker:
         self._disentanglement_metrics = disentanglement_metrics
         self._spatial_clustering_metrics = spatial_clustering_metrics
         self._disentanglement_factor_keys = disentanglement_factor_keys
+        self._disentanglement_layout = disentanglement_layout
+        self._disentanglement_latent_block_obsm_keys = disentanglement_latent_block_obsm_keys
+        self._disentanglement_block_factor_map = disentanglement_block_factor_map
+        self._disentanglement_conditioning = disentanglement_conditioning
         self._leakage_target_key = leakage_target_key
         self._spatial_cluster_key = spatial_cluster_key
         self._spatial_label_key = spatial_label_key
@@ -404,6 +474,43 @@ class Benchmarker:
             missing_factor_keys = [key for key in self._disentanglement_factor_keys if key not in self._adata.obs]
             if missing_factor_keys:
                 raise ValueError(f"Factor keys not found in `adata.obs`: {missing_factor_keys}")
+        if self._disentanglement_metrics is not None:
+            structured_requested = _structured_disentanglement_flags_enabled(self._disentanglement_metrics)
+            if structured_requested and self._disentanglement_layout != "structured":
+                raise ValueError(
+                    "Structured disentanglement metrics require `disentanglement_layout='structured'`."
+                )
+            if self._disentanglement_layout == "structured":
+                if not self._disentanglement_latent_block_obsm_keys or not self._disentanglement_block_factor_map:
+                    raise ValueError(
+                        "Structured disentanglement requires `disentanglement_latent_block_obsm_keys` "
+                        "and `disentanglement_block_factor_map`."
+                    )
+                for block_id, obsm_key in self._disentanglement_latent_block_obsm_keys.items():
+                    if obsm_key not in self._adata.obsm:
+                        raise ValueError(f"Latent block obsm key `{obsm_key}` for `{block_id}` not in `adata.obsm`.")
+                for _block, factor_key in self._disentanglement_block_factor_map.items():
+                    if self._disentanglement_factor_keys and factor_key not in self._disentanglement_factor_keys:
+                        raise ValueError(
+                            f"Aligned factor `{factor_key}` must appear in `disentanglement_factor_keys`."
+                        )
+            if (
+                structured_requested
+                and getattr(self._disentanglement_metrics, "conditional_concat_mig") is not False
+                and not self._disentanglement_conditioning
+            ):
+                raise ValueError(
+                    "`disentanglement_conditioning` is required when `conditional_concat_mig` is enabled."
+                )
+            if self._disentanglement_layout == "unstructured" and (
+                self._disentanglement_latent_block_obsm_keys or self._disentanglement_block_factor_map
+            ):
+                warnings.warn(
+                    "Ignoring structured disentanglement block configuration because layout is unstructured.",
+                    UserWarning,
+                )
+        if self._disentanglement_layout not in ("unstructured", "structured"):
+            raise ValueError("`disentanglement_layout` must be 'unstructured' or 'structured'.")
         if self._leakage_target_key is not None and self._leakage_target_key not in self._adata.obs:
             raise ValueError(f"Leakage target key `{self._leakage_target_key}` not found in `adata.obs`.")
         if (
@@ -596,6 +703,17 @@ class Benchmarker:
                 self._emb_adatas[emb_key].uns[_DISENTANGLEMENT_FACTORS] = self._adata.obs[
                     self._disentanglement_factor_keys
                 ].copy()
+            if self._disentanglement_layout == "structured" and self._disentanglement_latent_block_obsm_keys:
+                blocks = {
+                    block_id: np.asarray(self._adata.obsm[obsm_key], dtype=float)
+                    for block_id, obsm_key in self._disentanglement_latent_block_obsm_keys.items()
+                }
+                self._emb_adatas[emb_key].uns[_STRUCTURED_BLOCKS] = blocks
+                self._emb_adatas[emb_key].uns[_STRUCTURED_ALIGNMENT] = dict(self._disentanglement_block_factor_map)
+                if self._disentanglement_conditioning is not None:
+                    self._emb_adatas[emb_key].uns[_STRUCTURED_CONDITIONING] = dict(
+                        self._disentanglement_conditioning
+                    )
             if self._leakage_target_key is not None:
                 self._emb_adatas[emb_key].obs[_LEAKAGE_TARGET] = np.asarray(
                     self._adata.obs[self._leakage_target_key].values
@@ -665,7 +783,8 @@ class Benchmarker:
                 for metric_type, metric_name, use_metric_or_kwargs in self._iter_enabled_metrics():
                     gc.collect()
                     prog.set_metric(metric_type, metric_name)
-                    metric_fn = getattr(scdice_metrics, metric_name)
+                    resolved_metric_name = _DISENTANGLEMENT_FN_ALIASES.get(metric_name, metric_name)
+                    metric_fn = getattr(scdice_metrics, resolved_metric_name)
                     metric_kwargs = (
                         dict(use_metric_or_kwargs) if isinstance(use_metric_or_kwargs, dict) else {}
                     )

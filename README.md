@@ -33,12 +33,32 @@ See [Metric references](#metric-references) for primary citations.
 
 ### Disentanglement metrics
 
+Two evaluation layouts share the same factor keys in `adata.obs` but differ in how latents are passed in:
+
+| Layout | Latent input | Assignment | Typical methods |
+|--------|--------------|------------|-----------------|
+| **Unstructured** (default) | Single matrix `ad.X` per embedding | Test-time `assign_latent_blocks_by_mi` | flat scVI, PCA, legacy MIG bench |
+| **Structured** | Named blocks in `adata.obsm` | User `disentanglement_block_factor_map` | CellDISECT-style multi-branch VAEs, named subspaces |
+
+**Unstructured (legacy scDICE-metrics)**
+
 - **MIG (Mutual Information Gap)**: overall score plus mean matched/complement MI summaries ([Chen et al., 2018][ref-mig])
-- **Mixed-KSG MIG**: `max_mig`, `concat_mig`, and `min_mig` variants using a mixed continuous–discrete KSG estimator ([Kraskov et al., 2004][ref-ksg])
+- **Mixed-KSG MIG**: `max_mig`, `concat_mig`, and `min_mig` variants using a mixed continuous–discrete KSG estimator ([Kraskov et al., 2004][ref-ksg]) — **not** the same as structured CellDISECT `concat_mig`
 - **Mixed-KSG MI**: pairwise MI via `mixed_ksg_mi`
 - **Classifier Attribute Gap**: compares factor predictability from matched latent blocks against competitor and complement blocks
 - **Fairness Leakage**: leakage accuracy together with demographic parity and equalized odds statistics on complement latents ([Bird et al., 2020][ref-fairlearn])
-- **Helpers**: `encode_factors`, `assign_latent_blocks_by_mi` (MI-based latent-to-factor block assignment used by MIG / Mixed-KSG MIG)
+- **Helpers**: `encode_factors`, `assign_latent_blocks_by_mi`
+
+**Structured (MI / SMI on predefined blocks)** — optional on `Disentanglement`; requires `disentanglement_layout="structured"`. See [application note](docs/KALEIDO_MI_Disentanglement_Metrics.md) for biology-oriented benchmark design (not normative API naming).
+
+- **SMI** (`smi`, `estimate_mi_bits`): target-normalized MI \(I(Z;Y)/H(Y)\); constant targets return `nan`
+- **concat_mig** / **concat_mig_scores**: retention \(S(Z_i,Y_i)\) minus joint leakage \(S(Z_{-i},Y_i)\) on concatenated non-target blocks ([CellDISECT][ref-celldisect])
+- **specificity_gap** (`specificity_gap_scores`): proposed NSG on an aligned block–factor matrix (distinct from ambiguous TarDis Eq. 44)
+- **mi_matrix_aggregates**: MSAS / LMS / MIG on an SMI matrix (rows = dimensions or blocks)
+- **conditional_smi**, **conditional_concat_mig**: classifier-based conditional gaps with user-supplied conditioning columns per target
+- **Aggregates**: `summarize_mi_matrix`, `concat_mig_from_components` (pure scoring from precomputed R/L arrays)
+
+Counterfactual validity stays on **`CounterfactualBenchmarker`**; do not merge intervention scores with MI into one composite without an explicit protocol.
 
 ### Integration benchmark metrics
 
@@ -196,6 +216,26 @@ blocks = sm.assign_latent_blocks_by_mi(adata.obsm["X_scDICE"], factors)
 
 `fairness_leakage` expects a binary target or a numeric target that can be binarized by a median split.
 
+**Structured blocks (direct API)**
+
+```python
+blocks = {"cell": adata.obsm["Z_c"], "niche": adata.obsm["Z_m"]}
+factors = adata.obs[["cell_type", "niche_id"]]
+alignment = {"cell": "cell_type", "niche": "niche_id"}
+
+scores = sm.concat_mig(blocks, factors, alignment, estimator="classifier")
+matrix = sm.mi_matrix_smi(blocks, factors, estimator="histogram")
+agg = sm.summarize_mi_matrix(matrix["mi_matrix"])
+nsg = sm.aligned_specificity_from_matrix(
+    matrix["mi_matrix"],
+    block_ids=matrix["block_ids"],
+    factor_names=matrix["factor_names"],
+    alignment=alignment,
+)
+```
+
+Estimator choices: `histogram`, `mixed_ksg`, `classifier` (default for multivariate blocks). Classifier MI estimates are variational lower bounds; differences are not guaranteed bounds on true MI differences.
+
 ### Direct metric API — spatial clustering
 
 ```python
@@ -255,6 +295,34 @@ bm.benchmark()
 results = bm.get_results(display_template="auto")
 ```
 
+**Structured disentanglement on `Benchmarker`** (defaults unchanged; new flags default off):
+
+```python
+bm = Benchmarker(
+    adata,
+    batch_key="batch",
+    label_key="cell_type",
+    embedding_obsm_keys=["X_model"],
+    bio_conservation_metrics=None,
+    batch_correction_metrics=None,
+    disentanglement_metrics=Disentanglement(
+        mig=False,
+        mixed_ksg_mig=False,
+        classifier_attribute_gap=False,
+        concat_mig={"estimator": "histogram"},
+        specificity_gap={"estimator": "histogram"},
+        mi_matrix_aggregates={"estimator": "histogram"},
+    ),
+    disentanglement_factor_keys=["cell_type", "condition"],
+    disentanglement_layout="structured",
+    disentanglement_latent_block_obsm_keys={"cell": "Z_cell", "pert": "Z_pert"},
+    disentanglement_block_factor_map={"cell": "cell_type", "pert": "condition"},
+    compute_neighbors=False,
+)
+```
+
+Use `disentanglement_conditioning` when `conditional_concat_mig=True`. Blocks are read from the parent `AnnData` `obsm` and stored per embedding sub-AnnData as `uns["scdice_latent_blocks"]`.
+
 ### Benchmarker API — spatial clustering
 
 ```python
@@ -311,7 +379,7 @@ labels_wide = pd.DataFrame({"MethodA": ..., "MethodB": ...}, index=adata.obs_nam
 summarize_consensus(labels_wide, spatial=adata.obsm["spatial"], k_neighbors=6)
 ```
 
-`Benchmarker` organizes metrics into **Bio conservation**, **Batch correction**, **Disentanglement**, and **Spatial clustering**. When more than one family is enabled, aggregate scores are computed from the resolved display template. For disentanglement runs, `disentanglement_factor_keys` are read from `adata.obs`, and `leakage_target_key` is required only when `fairness_leakage=True`.
+`Benchmarker` organizes metrics into **Bio conservation**, **Batch correction**, **Disentanglement**, and **Spatial clustering**. When more than one family is enabled, aggregate scores are computed from the resolved display template. For disentanglement runs, `disentanglement_factor_keys` are read from `adata.obs`; unstructured metrics use the embedding matrix as `X`, while structured metrics require `disentanglement_layout="structured"` plus block `obsm` keys and a block–factor map. `leakage_target_key` is required only when `fairness_leakage=True`.
 
 `bm.prepare()` runs automatically inside `benchmark()`; call it explicitly to inspect auto-generated spatial cluster columns, to run `prepare_spatial_clusters(force=True)`, or to pass a custom `neighbor_computer` (e.g. `rapids` or `jax_approx_min_k`). Set `compute_neighbors=False` when integration kNN graphs are not needed. Use `solver="randomized"` if PCA / neighbor steps fail with ARPACK.
 
@@ -484,6 +552,7 @@ If you found a bug, please use the [issue tracker][issue-tracker].
 | HOM / COM | [Rosenberg & Hirschberg, *EMNLP* 2007][ref-vmeasure]; used in spatial benchmarks by [Yuan et al., 2024][ref-sdmbench] |
 | CHAOS / PAS | [Yuan et al., *Nat. Methods* 2024][ref-sdmbench] ([SDMBench code][ref-sdmbench-repo]) |
 | MIG | [Chen et al., ICML 2018][ref-mig] |
+| Structured `concat_mig` / SMI | [CellDISECT][ref-celldisect]; aggregation (MSAS / LMS / MIG) per [DRVI][ref-drvi]; see [MI application note](docs/KALEIDO_MI_Disentanglement_Metrics.md) |
 | Mixed-KSG MI / MIG | [Kraskov et al., *Phys. Rev. E* 2004][ref-ksg] |
 | Fairness leakage | [Bird et al., 2020][ref-fairlearn] via [Fairlearn](https://fairlearn.org/) |
 | Perturbation metrics | [Vinas Torne et al., *Nat. Biotechnol.* 2025][ref-systema] |
@@ -531,6 +600,8 @@ When reporting spatial clustering benchmarks, also cite SDMBench:
 [ref-sdmbench-repo]: https://github.com/zhaofangyuan98/SDMBench
 [ref-vmeasure]: https://doi.org/10.3115/1220355.1220375
 [ref-mig]: https://proceedings.mlr.press/v80/chen18i.html
+[ref-celldisect]: https://doi.org/10.1101/2025.06.03.657578
+[ref-drvi]: https://doi.org/10.1101/2024.11.06.622266
 [ref-ksg]: https://doi.org/10.1103/PhysRevE.69.066138
 [ref-fairlearn]: https://arxiv.org/abs/2005.04799
 [ref-systema]: https://doi.org/10.1038/s41587-025-02777-8

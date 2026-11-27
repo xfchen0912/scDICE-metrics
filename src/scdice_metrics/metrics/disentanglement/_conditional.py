@@ -1,0 +1,238 @@
+"""Conditional SMI and concatMIG for structured disentanglement."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from sklearn.base import BaseEstimator, clone
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.model_selection import StratifiedKFold
+from sklearn.utils import check_array
+
+from .._factor_encoding import encode_factors
+from ._estimators import EstimatorName, _default_classifier, _resolve_n_splits
+
+
+def _conditioning_array(
+    factors: pd.DataFrame | Mapping[str, np.ndarray],
+    conditioning_keys: Sequence[str],
+    n_samples: int,
+) -> np.ndarray:
+    if isinstance(factors, pd.DataFrame):
+        source: Mapping[str, np.ndarray] = {col: factors[col].to_numpy() for col in factors.columns}
+    else:
+        source = factors
+    parts: list[np.ndarray] = []
+    for key in conditioning_keys:
+        if key not in source:
+            raise KeyError(f"Conditioning key {key!r} not found in `factors`.")
+        values = np.asarray(source[key])
+        if len(values) != n_samples:
+            raise ValueError("Conditioning variables must align with the number of samples.")
+        encoded, _ = pd.factorize(values, sort=True)
+        if np.any(encoded < 0):
+            raise ValueError("Conditioning variables must not contain missing values.")
+        parts.append(encoded.reshape(-1, 1).astype(int))
+    if not parts:
+        return np.empty((n_samples, 0))
+    return np.hstack(parts)
+
+
+def conditional_entropy_bits(y: np.ndarray, w: np.ndarray) -> float:
+    """Empirical :math:`H(Y \\mid W)` in bits for discrete ``y`` and conditioning rows ``w``."""
+    y = np.asarray(y).astype(int, copy=False)
+    w = np.asarray(w)
+    if w.ndim == 1:
+        w_keys = [int(v) for v in np.round(w).astype(int)]
+    else:
+        w_keys = [tuple(int(v) for v in np.round(row).astype(int)) for row in w]
+
+    joint_counts: dict[tuple[int, object], int] = {}
+    w_marginal: dict[object, int] = {}
+    for yi, wi in zip(y, w_keys):
+        joint_counts[(yi, wi)] = joint_counts.get((yi, wi), 0) + 1
+        w_marginal[wi] = w_marginal.get(wi, 0) + 1
+
+    n = len(y)
+    h_cond = 0.0
+    for (yi, wi), n_yw in joint_counts.items():
+        p_yw = n_yw / n
+        p_w = w_marginal[wi] / n
+        if p_yw > 0 and p_w > 0:
+            h_cond -= p_yw * np.log2(p_yw / p_w)
+    return float(h_cond)
+
+
+def conditional_mi_bits_classifier(
+    latent: np.ndarray,
+    y: np.ndarray,
+    conditioning: np.ndarray,
+    *,
+    cv_splits: int = 5,
+    random_state: int = 94,
+    classifier: BaseEstimator | None = None,
+) -> float:
+    """Classifier CE-difference estimate of :math:`I(Z; Y \\mid W)` in bits."""
+    latent = check_array(latent, accept_sparse=False, ensure_2d=True)
+    y = np.asarray(y).astype(int, copy=False)
+    conditioning = np.asarray(conditioning)
+    if conditioning.ndim == 1:
+        conditioning = conditioning.reshape(-1, 1)
+    if len(latent) != len(y) or len(y) != len(conditioning):
+        raise ValueError("`latent`, `y`, and `conditioning` must have equal length.")
+
+    classifier = classifier or _default_classifier(random_state)
+    splitter = StratifiedKFold(
+        n_splits=_resolve_n_splits(y, cv_splits),
+        shuffle=True,
+        random_state=random_state,
+    )
+
+    ce_w_list: list[float] = []
+    ce_zw_list: list[float] = []
+
+    for train_idx, test_idx in splitter.split(latent, y):
+        w_train, w_test = conditioning[train_idx], conditioning[test_idx]
+        zw_train = np.hstack([latent[train_idx], w_train])
+        zw_test = np.hstack([latent[test_idx], w_test])
+
+        base = clone(classifier)
+        base.fit(w_train, y[train_idx])
+        ce_w_list.append(_cross_entropy_bits(base, w_test, y[test_idx]))
+
+        full = clone(classifier)
+        full.fit(zw_train, y[train_idx])
+        ce_zw_list.append(_cross_entropy_bits(full, zw_test, y[test_idx]))
+
+    return float(np.mean(ce_w_list) - np.mean(ce_zw_list))
+
+
+def _cross_entropy_bits(estimator: BaseEstimator, x: np.ndarray, y: np.ndarray) -> float:
+    proba = estimator.predict_proba(x)
+    classes = estimator.classes_
+    class_to_col = {int(c): idx for idx, c in enumerate(classes)}
+    losses: list[float] = []
+    for i, label in enumerate(y):
+        col = class_to_col.get(int(label))
+        if col is None:
+            continue
+        p = max(proba[i, col], 1e-15)
+        losses.append(-np.log2(p))
+    if not losses:
+        return float("nan")
+    return float(np.mean(losses))
+
+
+def conditional_smi(
+    latent: np.ndarray,
+    target: np.ndarray,
+    conditioning_keys: Sequence[str],
+    factors: pd.DataFrame | Mapping[str, np.ndarray],
+    *,
+    estimator: EstimatorName = "classifier",
+    random_state: int = 0,
+    cv_splits: int = 5,
+    classifier: BaseEstimator | None = None,
+) -> dict[str, float]:
+    """Conditional scaled MI :math:`I(Z;Y|W)/H(Y|W)`.
+
+    Conditioning sets are user-defined estimands, not causal guarantees. When
+    :math:`H(Y \\mid W) \\approx 0`, returns ``c_smi=nan``.
+    """
+    if estimator != "classifier":
+        raise ValueError("conditional_smi currently supports estimator='classifier' only.")
+
+    y = np.asarray(target)
+    encoded, _ = pd.factorize(y, sort=True)
+    encoded = encoded.astype(int, copy=False)
+    if np.any(encoded < 0):
+        raise ValueError("`target` must not contain missing values.")
+
+    w = _conditioning_array(factors, conditioning_keys, len(encoded))
+    h_cond = conditional_entropy_bits(encoded, w if w.size else np.zeros(len(encoded)))
+    if h_cond <= 1e-12:
+        return {"c_smi": float("nan"), "c_mi_bits": float("nan"), "h_y_given_w_bits": h_cond}
+
+    c_mi = conditional_mi_bits_classifier(
+        latent,
+        encoded,
+        w,
+        cv_splits=cv_splits,
+        random_state=random_state,
+        classifier=classifier,
+    )
+    return {
+        "c_smi": float(c_mi / h_cond),
+        "c_mi_bits": float(c_mi),
+        "h_y_given_w_bits": h_cond,
+    }
+
+
+def conditional_concat_mig(
+    latent_blocks: Mapping[str, np.ndarray],
+    factors: pd.DataFrame | Mapping[str, np.ndarray],
+    alignment: Mapping[str, str],
+    conditioning: Mapping[str, Sequence[str]],
+    *,
+    random_state: int = 0,
+    cv_splits: int = 5,
+    classifier: BaseEstimator | None = None,
+) -> dict[str, Any]:
+    """Conditional concatMIG with per-target conditioning key lists."""
+    from ._structured import _coerce_latent_blocks, _concat_blocks
+
+    blocks = _coerce_latent_blocks(latent_blocks)
+    encoded = encode_factors(factors)
+
+    block_ids: list[str] = []
+    retentions: list[float] = []
+    leakages: list[float] = []
+
+    for block_id, factor_name in alignment.items():
+        if factor_name not in conditioning:
+            raise KeyError(f"Factor {factor_name!r} missing from `conditioning` map.")
+        w_keys = conditioning[factor_name]
+        target = encoded[factor_name]
+        other_keys = [key for key in blocks if key != block_id]
+        complement = _concat_blocks(blocks, other_keys)
+
+        r = conditional_smi(
+            blocks[block_id],
+            target,
+            w_keys,
+            factors,
+            random_state=random_state,
+            cv_splits=cv_splits,
+            classifier=classifier,
+        )["c_smi"]
+        if complement.shape[1] == 0:
+            l = float("nan")
+        else:
+            l = conditional_smi(
+                complement,
+                target,
+                w_keys,
+                factors,
+                random_state=random_state,
+                cv_splits=cv_splits,
+                classifier=classifier,
+            )["c_smi"]
+
+        block_ids.append(block_id)
+        retentions.append(float(r))
+        leakages.append(float(l))
+
+    R = np.asarray(retentions, dtype=float)
+    L = np.asarray(leakages, dtype=float)
+    gap = R - L
+    return {
+        "conditional_concat_mig": float(np.nanmean(gap)),
+        "retention_per_target": R,
+        "leakage_per_target": L,
+        "gap_per_target": gap,
+        "block_ids": block_ids,
+        "factor_names": [alignment[b] for b in block_ids],
+    }

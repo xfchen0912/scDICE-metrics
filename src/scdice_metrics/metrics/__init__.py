@@ -32,6 +32,27 @@ _EXPORT_MODULES = {
         "assign_latent_blocks_by_mi classifier_attribute_gap encode_factors fairness_leakage "
         "mig mixed_ksg_mi mixed_ksg_mig",
     ),
+    **_exports(
+        ".disentanglement._aggregate",
+        "concat_mig_from_components specificity_gap summarize_mi_matrix",
+    ),
+    **_exports(
+        ".disentanglement._estimators",
+        "estimate_mi_bits factor_entropy_bits mi_bits_classifier mi_bits_histogram "
+        "mi_bits_mixed_ksg smi smi_from_factors",
+    ),
+    **_exports(
+        ".disentanglement._structured",
+        "aligned_specificity_from_matrix concat_mig mi_matrix_smi",
+    ),
+    **_exports(
+        ".disentanglement._conditional",
+        "conditional_concat_mig conditional_smi",
+    ),
+    **_exports(
+        ".disentanglement._scores",
+        "concat_mig_scores conditional_concat_mig_scores mi_matrix_aggregate_scores specificity_gap_scores",
+    ),
     **_exports("._graph_connectivity", "graph_connectivity"),
     **_exports("._isolated_labels", "isolated_labels"),
     **_exports("._kbet", "kbet kbet_per_label"),

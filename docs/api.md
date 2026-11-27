@@ -127,7 +127,40 @@ sm.ilisi_knn(...)
     mmd_rbf
     mean_gene_wasserstein
     pearson_delta_reference_metrics
+    mig
+    mixed_ksg_mig
+    mixed_ksg_mi
+    classifier_attribute_gap
+    fairness_leakage
+    assign_latent_blocks_by_mi
+    encode_factors
+    smi
+    concat_mig
+    concat_mig_from_components
+    concat_mig_scores
+    conditional_concat_mig
+    conditional_smi
+    mi_matrix_smi
+    mi_matrix_aggregate_scores
+    summarize_mi_matrix
+    specificity_gap
+    specificity_gap_scores
+    aligned_specificity_from_matrix
 ```
+
+Structured disentanglement helpers live under ``scdice_metrics.metrics.disentanglement``; the symbols above are re-exported at package scope via lazy imports.
+
+```{eval-rst}
+.. module:: scdice_metrics.benchmark
+.. currentmodule:: scdice_metrics
+
+.. autosummary::
+    :toctree: generated
+
+    benchmark.Disentanglement
+```
+
+``Disentanglement`` flags ``concat_mig``, ``specificity_gap``, ``mi_matrix_aggregates``, and ``conditional_concat_mig`` require ``Benchmarker(..., disentanglement_layout=\"structured\", ...)``. See the README Disentanglement section and :doc:`KALEIDO_MI_Disentanglement_Metrics` (application note).
 
 ## Utils
 
