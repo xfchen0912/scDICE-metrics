@@ -13,7 +13,7 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.utils import check_array
 
 from .._factor_encoding import encode_factors
-from ._estimators import EstimatorName, _default_classifier, _resolve_n_splits
+from ._estimators import EstimatorName, _default_classifier, _resolve_n_splits, mi_bits_classifier
 
 
 def _conditioning_array(
@@ -83,12 +83,31 @@ def conditional_mi_bits_classifier(
         conditioning = conditioning.reshape(-1, 1)
     if len(latent) != len(y) or len(y) != len(conditioning):
         raise ValueError("`latent`, `y`, and `conditioning` must have equal length.")
+    if conditioning.shape[1] == 0:
+        return mi_bits_classifier(
+            latent,
+            y,
+            cv_splits=cv_splits,
+            random_state=random_state,
+            classifier=classifier,
+        )
 
     classifier = classifier or _default_classifier(random_state)
     splitter = StratifiedKFold(
         n_splits=_resolve_n_splits(y, cv_splits),
         shuffle=True,
         random_state=random_state,
+    )
+
+    d_z = int(latent.shape[1])
+    d_w = int(conditioning.shape[1])
+    # Mark discrete conditioning columns as categorical for HistGradientBoostingClassifier
+    # (up to its max_bins=255 limit) so arbitrary factorized IDs are not treated as ordinal.
+    cat_w_cols = [j for j in range(d_w) if len(np.unique(conditioning[:, j])) <= 255]
+    is_default_hgb = (
+        isinstance(classifier, HistGradientBoostingClassifier)
+        and getattr(classifier, "categorical_features", "from_dtype") == "from_dtype"
+        and len(cat_w_cols) > 0
     )
 
     ce_w_list: list[float] = []
@@ -100,10 +119,14 @@ def conditional_mi_bits_classifier(
         zw_test = np.hstack([latent[test_idx], w_test])
 
         base = clone(classifier)
+        if is_default_hgb:
+            base.set_params(categorical_features=cat_w_cols)
         base.fit(w_train, y[train_idx])
         ce_w_list.append(_cross_entropy_bits(base, w_test, y[test_idx]))
 
         full = clone(classifier)
+        if is_default_hgb:
+            full.set_params(categorical_features=[d_z + j for j in cat_w_cols])
         full.fit(zw_train, y[train_idx])
         ce_zw_list.append(_cross_entropy_bits(full, zw_test, y[test_idx]))
 
@@ -112,18 +135,19 @@ def conditional_mi_bits_classifier(
 
 def _cross_entropy_bits(estimator: BaseEstimator, x: np.ndarray, y: np.ndarray) -> float:
     proba = estimator.predict_proba(x)
-    classes = estimator.classes_
-    class_to_col = {int(c): idx for idx, c in enumerate(classes)}
-    losses: list[float] = []
-    for i, label in enumerate(y):
-        col = class_to_col.get(int(label))
-        if col is None:
-            continue
-        p = max(proba[i, col], 1e-15)
-        losses.append(-np.log2(p))
-    if not losses:
+    classes = np.asarray(estimator.classes_, dtype=int)
+    y_arr = np.asarray(y, dtype=int)
+    order = np.argsort(classes)
+    sorted_classes = classes[order]
+    pos = np.searchsorted(sorted_classes, y_arr)
+    in_bounds = pos < len(sorted_classes)
+    valid = np.zeros(len(y_arr), dtype=bool)
+    valid[in_bounds] = sorted_classes[pos[in_bounds]] == y_arr[in_bounds]
+    if not np.any(valid):
         return float("nan")
-    return float(np.mean(losses))
+    col_idx = order[pos[valid]]
+    p_true = np.clip(proba[valid, col_idx], 1e-15, 1.0)
+    return float(np.mean(-np.log2(p_true)))
 
 
 def conditional_smi(

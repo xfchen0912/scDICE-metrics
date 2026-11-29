@@ -42,3 +42,27 @@ def test_conditional_smi_constant_conditional_entropy_is_nan():
         cv_splits=3,
     )
     assert np.isnan(out["c_smi"])
+
+
+def test_conditional_smi_empty_conditioning_falls_back():
+    rng = np.random.default_rng(0)
+    y = np.repeat([0, 1], 60)
+    z = y[:, None].astype(float) + rng.normal(scale=0.05, size=(120, 1))
+    factors = {"y": y}
+    out = scdice_metrics.conditional_smi(z, y, [], factors, cv_splits=3, random_state=0)
+    ref = scdice_metrics.smi(z, y, estimator="classifier", cv_splits=3, random_state=0)
+    assert np.isfinite(out["c_smi"])
+    assert np.isclose(out["c_smi"], ref["smi"], atol=1e-6)
+
+
+def test_conditional_smi_unordered_categorical_w_no_spurious_mi():
+    rng = np.random.default_rng(42)
+    n = 600
+    w = rng.integers(0, 12, size=n)
+    # Non-monotonic binary target determined (with 15% noise) by parity of unordered category w
+    y = (w % 2) ^ (rng.random(n) < 0.15).astype(int)
+    z_noise = rng.normal(size=(n, 4))
+    factors = {"y": y, "w": w}
+    out = scdice_metrics.conditional_smi(z_noise, y, ["w"], factors, cv_splits=3, random_state=0)
+    assert np.isfinite(out["c_smi"])
+    assert out["c_smi"] < 0.05

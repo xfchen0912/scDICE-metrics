@@ -49,12 +49,17 @@ def mi_bits_histogram(
     *,
     random_state: int = 0,
 ) -> float:
-    """Discrete-factor MI via ``mutual_info_classif`` (DRVI-style histogram)."""
+    """Discrete-factor MI in bits via ``mutual_info_classif`` (1D latent only)."""
     latent = check_array(latent, accept_sparse=False, ensure_2d=True)
     y = np.asarray(y)
     if len(latent) != len(y):
         raise ValueError("`latent` and `y` must have the same number of samples.")
-    return float(
+    if latent.shape[1] != 1:
+        raise ValueError(
+            "`mi_bits_histogram` only supports 1D latent arrays of shape (n_samples, 1); "
+            f"got {latent.shape}. Use estimator='classifier' or 'mixed_ksg' for multivariate blocks."
+        )
+    mi_nats = float(
         mutual_info_classif(
             latent,
             y,
@@ -62,6 +67,7 @@ def mi_bits_histogram(
             random_state=random_state,
         )[0]
     )
+    return float(mi_nats / np.log(2.0))
 
 
 def mi_bits_mixed_ksg(latent: np.ndarray, y: np.ndarray, *, k: int = 5) -> float:
@@ -106,19 +112,21 @@ def mi_bits_classifier(
         estimator = clone(classifier)
         estimator.fit(latent[train_idx], y[train_idx])
         proba = estimator.predict_proba(latent[test_idx])
-        classes = estimator.classes_
-        class_to_col = {int(c): idx for idx, c in enumerate(classes)}
-        logs = []
-        for i in range(len(test_idx)):
-            label = int(y[test_idx[i]])
-            col = class_to_col.get(label)
-            if col is None:
-                continue
-            logs.append(np.log2(proba[i, col]))
-        if logs:
-            log_term_parts.append(np.asarray(logs, dtype=float))
+        classes = np.asarray(estimator.classes_, dtype=int)
+        y_te = np.asarray(y[test_idx], dtype=int)
+        order = np.argsort(classes)
+        sorted_classes = classes[order]
+        pos = np.searchsorted(sorted_classes, y_te)
+        in_bounds = pos < len(sorted_classes)
+        valid = np.zeros(len(y_te), dtype=bool)
+        valid[in_bounds] = sorted_classes[pos[in_bounds]] == y_te[in_bounds]
+        if np.any(valid):
+            col_idx = order[pos[valid]]
+            p_true = np.clip(proba[valid, col_idx], 1e-15, 1.0)
+            log_term_parts.append(np.log2(p_true))
+    if not log_term_parts:
+        return float("nan")
     log_terms = np.concatenate(log_term_parts)
-    log_terms = log_terms[np.isfinite(log_terms)]
     if len(log_terms) == 0:
         return float("nan")
     h_bits = factor_entropy_bits(y)

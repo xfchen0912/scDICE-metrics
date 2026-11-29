@@ -50,18 +50,54 @@ def test_concat_mig_disjoint_beats_entangled():
         blocks_good,
         factors,
         alignment,
-        estimator="histogram",
+        estimator="classifier",
+        cv_splits=3,
         random_state=0,
     )
     bad = scdice_metrics.concat_mig(
         blocks_bad,
         factors,
         alignment,
-        estimator="histogram",
+        estimator="classifier",
+        cv_splits=3,
         random_state=0,
     )
     assert good["concat_mig"] > bad["concat_mig"]
     assert np.all(good["gap_per_target"] > bad["gap_per_target"])
+
+
+def test_mi_bits_histogram_in_bits_and_rejects_multivariate():
+    rng = np.random.default_rng(0)
+    y = np.repeat([0, 1], 200)
+    z1d = y[:, None].astype(float) + rng.normal(scale=0.01, size=(400, 1))
+    out = scdice_metrics.smi(z1d, y, estimator="histogram", random_state=0)
+    # 1 bit / 1 bit should be close to 1.0 (not ln(2) ~= 0.693)
+    assert out["smi"] > 0.9
+
+    with pytest.raises(ValueError, match="1D latent"):
+        scdice_metrics.mi_bits_histogram(np.column_stack([z1d, z1d]), y)
+
+
+def test_mi_bits_classifier_clamps_zero_proba_instead_of_dropping():
+    from sklearn.base import BaseEstimator, ClassifierMixin
+
+    class _ZeroOnWrongClf(ClassifierMixin, BaseEstimator):
+        def fit(self, X, y):
+            self.classes_ = np.unique(y)
+            return self
+
+        def predict_proba(self, X):
+            # Predict class 1 with prob 1.0 for every sample -> class 0 gets prob 0.0
+            out = np.zeros((len(X), len(self.classes_)), dtype=float)
+            out[:, -1] = 1.0
+            return out
+
+    y = np.repeat([0, 1], 50)
+    z = np.zeros((100, 2), dtype=float)
+    mi = scdice_metrics.mi_bits_classifier(z, y, cv_splits=2, classifier=_ZeroOnWrongClf())
+    # Must not drop the 0.0-prob errors (which would falsely yield mi == H(Y) == 1.0)
+    assert np.isfinite(mi)
+    assert mi < -10.0
 
 
 def test_mi_matrix_smi_diagonal_dominates_when_disjoint():
