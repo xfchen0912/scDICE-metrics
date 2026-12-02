@@ -38,3 +38,24 @@ def test_pcr(n_obs, n_vars, categorical):
     _test_pcr(n_obs, n_vars, n_components=max_components - 1, categorical=categorical)
     _test_pcr(n_obs, n_vars, n_components=int(max_components / 2), categorical=categorical)
     _test_pcr(n_obs, n_vars, n_components=1, categorical=categorical)
+
+
+def test_pcr_categorical_closed_form_matches_lstsq():
+    rng = np.random.default_rng(5)
+    X = rng.normal(size=(120, 12))
+    cov = np.array(["B0", "B1", "B2", "B3"])[rng.integers(0, 4, size=120)]
+    pcr_fast = scdice_metrics.utils.principal_component_regression(X, cov, categorical=True, n_components=6)
+
+    pca_res = scdice_metrics.utils.pca(X, n_components=6)
+    X_pc = np.asarray(pca_res.coordinates, dtype=np.float64)
+    var = np.asarray(pca_res.variance, dtype=np.float64)
+    codes = pd.Categorical(cov).codes
+    onehot = np.eye(4)[codes]
+    onehot = onehot - onehot.mean(axis=0, keepdims=True)
+    Y_c = X_pc - X_pc.mean(axis=0, keepdims=True)
+    coef, _, _, _ = np.linalg.lstsq(onehot, Y_c, rcond=None)
+    res_sum = np.sum((Y_c - onehot @ coef) ** 2, axis=0)
+    tot_sum = np.sum(Y_c**2, axis=0)
+    r2 = np.maximum(0.0, 1.0 - res_sum / tot_sum)
+    pcr_ref = float(np.dot(r2, var) / np.sum(var))
+    assert pcr_fast == pytest.approx(pcr_ref, abs=1e-10)

@@ -87,8 +87,8 @@ def _split_half_delta_tensors(
                 raise ValueError(
                     f"Cannot split perturbation {pert!r} in context index {ci}: only {len(cells)} cells."
                 )
-            d_h1[ci, pi] = cells[perm[:half]].mean(axis=0) - ctrl_mean
-            d_h2[ci, pi] = cells[perm[half : 2 * half]].mean(axis=0) - ctrl_mean
+            d_h1[ci, pi] = np.asarray(cells[perm[:half]].mean(axis=0)).ravel() - ctrl_mean
+            d_h2[ci, pi] = np.asarray(cells[perm[half : 2 * half]].mean(axis=0)).ravel() - ctrl_mean
 
     return d_h1, d_h2
 

@@ -573,3 +573,50 @@ def test_mean_gene_wasserstein_per_gene_average():
     shifted = observed + 0.5
     manual = float(np.mean([stats.wasserstein_distance(observed[:, g], shifted[:, g]) for g in range(5)]))
     assert mean_gene_wasserstein(observed, shifted) == pytest.approx(manual)
+
+
+def test_sparse_vs_dense_counterfactual_and_gemm_parity():
+    from scipy import sparse
+    from scipy.spatial.distance import cdist as scipy_cdist
+    from scdice_metrics.metrics._counterfactual import _mean_profile, _pseudobulk_log1p_profile
+
+    rng = np.random.default_rng(99)
+    dense = np.where(rng.random((60, 20)) < 0.7, 0.0, rng.uniform(0.1, 4.0, size=(60, 20))).astype(np.float32)
+    csr = sparse.csr_matrix(dense)
+    pred = np.where(rng.random((50, 20)) < 0.7, 0.0, rng.uniform(0.1, 4.0, size=(50, 20))).astype(np.float32)
+
+    assert np.allclose(_mean_profile(csr, name="csr"), _mean_profile(dense, name="dense"), atol=1e-12)
+    assert np.allclose(
+        _pseudobulk_log1p_profile(csr, name="csr"),
+        _pseudobulk_log1p_profile(dense, name="dense"),
+        atol=1e-12,
+    )
+
+    obs64, pred64 = dense.astype(np.float64), pred.astype(np.float64)
+    # Reference energy_distance & mmd_rbf via scipy cdist
+    cross = float(scipy_cdist(obs64, pred64).mean())
+    d_xx = scipy_cdist(obs64, obs64)
+    d_yy = scipy_cdist(pred64, pred64)
+    ed_ref = max(
+        2.0 * cross
+        - (d_xx.sum() - np.trace(d_xx)) / (60 * 59)
+        - (d_yy.sum() - np.trace(d_yy)) / (50 * 49),
+        0.0,
+    )
+    assert energy_distance(csr, pred, max_cells=None) == pytest.approx(ed_ref, abs=1e-10)
+
+    comb = np.vstack([obs64, pred64])
+    dists_comb = scipy_cdist(comb, comb)
+    bw_ref = float(np.median(dists_comb[dists_comb > 0.0]))
+    gamma = 1.0 / (2.0 * bw_ref**2)
+    k_xx = np.exp(-gamma * (d_xx**2))
+    k_yy = np.exp(-gamma * (d_yy**2))
+    k_xy = np.exp(-gamma * (scipy_cdist(obs64, pred64) ** 2))
+    mmd_ref = max(
+        (k_xx.sum() - np.trace(k_xx)) / (60 * 59)
+        + (k_yy.sum() - np.trace(k_yy)) / (50 * 49)
+        - 2.0 * k_xy.mean(),
+        0.0,
+    )
+    assert mmd_rbf(csr, pred, bandwidth="median", max_cells=None) == pytest.approx(mmd_ref, abs=1e-7)
+    assert np.isfinite(mmd_rbf(csr, pred, bandwidth=2.0, max_cells=None))

@@ -286,3 +286,46 @@ def test_benchmarker_custom_display_template():
     assert "Label match" in results.columns
     assert "Geometry" in results.columns
     assert "Total" in results.columns
+
+
+def test_benchmarker_skips_pca_and_shares_knn_when_appropriate():
+    from unittest.mock import patch
+
+    ad, emb_keys, batch_key, labels_key = dummy_benchmarker_adata()
+    ad.obsm["spatial"] = ad.X[:, :2]
+
+    # 1) pcr_comparison=False -> scanpy.tl.pca must not run
+    bm_no_pca = Benchmarker(
+        ad.copy(),
+        batch_key,
+        labels_key,
+        emb_keys,
+        bio_conservation_metrics=BioConservation(isolated_labels=False, silhouette_label=False, clisi_knn=False),
+        batch_correction_metrics=BatchCorrection(bras=False, ilisi_knn=False, kbet_per_label=False, pcr_comparison=False),
+        progress_bar=False,
+    )
+    with patch("scanpy.tl.pca") as pca_mock:
+        bm_no_pca.prepare()
+    assert pca_mock.call_count == 0
+
+    # 2) Both spatial clustering (embedding graph) and bio/batch neighbors enabled -> 1 kNN call per embedding
+    calls = []
+
+    def counting_knn(X, k):
+        calls.append((X.shape, k))
+        return jax_approx_min_k(X, k)
+
+    bm_shared = Benchmarker(
+        ad.copy(),
+        batch_key,
+        labels_key,
+        emb_keys,
+        bio_conservation_metrics=BioConservation(isolated_labels=False, silhouette_label=False, clisi_knn=True),
+        batch_correction_metrics=BatchCorrection(bras=False, ilisi_knn=False, kbet_per_label=False, pcr_comparison=False),
+        spatial_clustering_metrics=SpatialClustering(hom=True, com=True, chaos=False, pas=False),
+        spatial_obsm_key="spatial",
+        progress_bar=False,
+    )
+    bm_shared.prepare(neighbor_computer=counting_knn)
+    assert len(calls) == len(emb_keys)
+    assert all(k == 90 for _, k in calls)

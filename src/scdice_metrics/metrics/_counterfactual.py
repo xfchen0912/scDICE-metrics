@@ -71,16 +71,16 @@ def _mean_profile(X: Any, *, name: str) -> np.ndarray:
         raise ValueError(f"{name} must not be empty.")
 
     if _is_sparse(X):
-        profile = np.asarray(X.mean(axis=0)).ravel()
-    else:
-        dense = np.asarray(X, dtype=float)
-        if not np.all(np.isfinite(dense)):
+        if not np.all(np.isfinite(X.data)):
             raise ValueError(f"{name} contains non-finite values.")
-        profile = dense.mean(axis=0)
+        profile = np.asarray(X.mean(axis=0)).ravel().astype(np.float64, copy=False)
+    else:
+        arr = np.asarray(X)
+        profile = arr.mean(axis=0, dtype=np.float64)
 
     profile = np.asarray(profile, dtype=float).ravel()
     if profile.size == 0 or not np.all(np.isfinite(profile)):
-        raise ValueError(f"{name} produced an invalid profile.")
+        raise ValueError(f"{name} contains non-finite values.")
     return profile
 
 
@@ -99,16 +99,17 @@ def _to_dense_cells(
     if n_cells == 0:
         raise ValueError(f"{name} must not be empty.")
 
-    indices = np.arange(n_cells)
     if max_cells is not None and n_cells > max_cells:
         rng = np.random.default_rng(random_state)
-        indices = rng.choice(indices, size=max_cells, replace=False)
-
-    if _is_sparse(X):
+        indices = np.sort(rng.choice(n_cells, size=max_cells, replace=False))
         subset = X[indices]
+    else:
+        subset = X
+
+    if _is_sparse(subset):
         dense = np.asarray(subset.toarray(), dtype=float)
     else:
-        dense = np.asarray(X[indices], dtype=float)
+        dense = np.asarray(subset, dtype=float)
 
     if not np.all(np.isfinite(dense)):
         raise ValueError(f"{name} contains non-finite values.")
@@ -439,14 +440,28 @@ def _pseudobulk_log1p_profile(X: Any, *, name: str) -> np.ndarray:
         raise ValueError(f"{name} must not be empty.")
 
     # the evaluation layer is log1p(CPM), so expm1() brings each cell back to CPM/1e4
+    n_cells, n_genes = int(shape[0]), int(shape[1])
     if _is_sparse(X):
-        lin = np.expm1(np.asarray(X.toarray(), dtype=float))
+        X_csr = X.tocsr()
+        if not np.all(np.isfinite(X_csr.data)):
+            raise ValueError(f"{name} contains non-finite values.")
+        expm1_data = np.expm1(X_csr.data.astype(np.float64, copy=False))
+        if not np.all(np.isfinite(expm1_data)):
+            raise ValueError(f"{name} contains non-finite values.")
+        col_mean = np.bincount(X_csr.indices, weights=expm1_data, minlength=n_genes) / float(n_cells)
     else:
-        lin = np.expm1(np.asarray(X, dtype=float))
-    if not np.all(np.isfinite(lin)):
-        raise ValueError(f"{name} contains non-finite values.")
+        arr = np.asarray(X)
+        col_sum = np.zeros(n_genes, dtype=np.float64)
+        chunk_rows = 4096
+        for start in range(0, n_cells, chunk_rows):
+            stop = min(start + chunk_rows, n_cells)
+            lin_chunk = np.expm1(np.asarray(arr[start:stop], dtype=np.float64))
+            if not np.all(np.isfinite(lin_chunk)):
+                raise ValueError(f"{name} contains non-finite values.")
+            col_sum += lin_chunk.sum(axis=0)
+        col_mean = col_sum / float(n_cells)
 
-    profile = np.log1p(lin.mean(axis=0))
+    profile = np.log1p(col_mean)
     profile = np.asarray(profile, dtype=float).ravel()
     if profile.size == 0 or not np.all(np.isfinite(profile)):
         raise ValueError(f"{name} produced an invalid profile.")
@@ -788,10 +803,16 @@ def signed_de_recovery(
 # distribution metrics
 
 
+def _sqeuclidean_gemm(X: np.ndarray, Y: np.ndarray) -> np.ndarray:
+    x_sq = np.sum(X * X, axis=1, keepdims=True)
+    y_sq = np.sum(Y * Y, axis=1)[np.newaxis, :]
+    return np.maximum(x_sq + y_sq - 2.0 * (X @ Y.T), 0.0)
+
+
 def _pairwise_mean_distance(X: np.ndarray) -> float:
     if X.shape[0] < 2:
         return 0.0
-    distances = cdist(X, X)
+    distances = np.sqrt(_sqeuclidean_gemm(X, X))
     n = X.shape[0]
     return float((distances.sum() - np.trace(distances)) / (n * (n - 1)))
 
@@ -806,26 +827,22 @@ def energy_distance(
     obs = _to_dense_cells(observed, name="observed", max_cells=max_cells, random_state=random_state)
     pred = _to_dense_cells(predicted, name="predicted", max_cells=max_cells, random_state=random_state + 1)
     _validate_feature_dimensions((obs, "observed"), (pred, "predicted"))
-    cross = float(cdist(obs, pred).mean())
+    cross = float(np.sqrt(_sqeuclidean_gemm(obs, pred)).mean())
     stat = 2.0 * cross - _pairwise_mean_distance(obs) - _pairwise_mean_distance(pred)
     return float(max(stat, 0.0))
 
 
-def _median_bandwidth(X: np.ndarray, Y: np.ndarray) -> float:
-    combined = np.vstack([X, Y])
-    if combined.shape[0] < 2:
+def _median_bandwidth_from_sq(sq_xx: np.ndarray, sq_yy: np.ndarray, sq_xy: np.ndarray) -> float:
+    if sq_xx.shape[0] + sq_yy.shape[0] < 2:
         return 1.0
-    distances = cdist(combined, combined)
-    positive = distances[distances > 0.0]
-    if positive.size == 0:
+    pos_xx = sq_xx[sq_xx > 0.0]
+    pos_yy = sq_yy[sq_yy > 0.0]
+    pos_xy = sq_xy[sq_xy > 0.0]
+    if pos_xx.size == 0 and pos_yy.size == 0 and pos_xy.size == 0:
         return 1.0
-    return float(np.median(positive))
-
-
-def _rbf_kernel(X: np.ndarray, Y: np.ndarray, bandwidth: float) -> np.ndarray:
-    gamma = 1.0 / (2.0 * bandwidth**2)
-    sq_dists = cdist(X, Y, metric="sqeuclidean")
-    return np.exp(-gamma * sq_dists)
+    # Combined pairwise distance matrix has two copies of the (obs, pred) off-diagonal block.
+    positive_sq = np.concatenate([pos_xx, pos_yy, pos_xy, pos_xy])
+    return float(np.sqrt(np.median(positive_sq)))
 
 
 def mmd_rbf(
@@ -841,18 +858,23 @@ def mmd_rbf(
     pred = _to_dense_cells(predicted, name="predicted", max_cells=max_cells, random_state=random_state + 1)
     _validate_feature_dimensions((obs, "observed"), (pred, "predicted"))
 
+    sq_xx = _sqeuclidean_gemm(obs, obs)
+    sq_yy = _sqeuclidean_gemm(pred, pred)
+    sq_xy = _sqeuclidean_gemm(obs, pred)
+
     if isinstance(bandwidth, str):
         if bandwidth != "median":
             raise ValueError("Only bandwidth='median' is supported for string bandwidth values.")
-        bw = _median_bandwidth(obs, pred)
+        bw = _median_bandwidth_from_sq(sq_xx, sq_yy, sq_xy)
     else:
         bw = float(bandwidth)
     if bw <= 0.0:
         raise ValueError("bandwidth must be positive.")
 
-    k_xx = _rbf_kernel(obs, obs, bw)
-    k_yy = _rbf_kernel(pred, pred, bw)
-    k_xy = _rbf_kernel(obs, pred, bw)
+    gamma = 1.0 / (2.0 * bw**2)
+    k_xx = np.exp(-gamma * sq_xx)
+    k_yy = np.exp(-gamma * sq_yy)
+    k_xy = np.exp(-gamma * sq_xy)
 
     if biased:
         mmd = k_xx.mean() + k_yy.mean() - 2.0 * k_xy.mean()

@@ -61,6 +61,7 @@ _STRUCTURED_DISENTANGLEMENT_FLAGS = (
 )
 _SPATIAL_CLUSTER = "spatial_cluster"
 _SPATIAL_COORDS = "spatial_coords"
+_SPATIAL_SLICE = "spatial_slice"
 _SPATIAL_NEIGHBORS = "spatial_neighbor_res"
 _METRIC_TYPE = "Metric Type"
 _AGGREGATE_SCORE = "Aggregate score"
@@ -117,6 +118,13 @@ metric_name_cleaner = {
     "davies_bouldin": "Davies-Bouldin",
     "cluster_specific_silhouette_macro": "Cluster silhouette (macro)",
     "spatial_external_ari": "SpatialARI (external)",
+    "per_slide_hom": "Per-slide HOM",
+    "per_slide_com": "Per-slide COM",
+    "per_slide_ari": "Per-slide ARI",
+    "per_slide_nmi": "Per-slide NMI",
+    "per_slide_pas": "Per-slide PAS",
+    "per_slide_chaos": "Per-slide CHAOS",
+    "slide_jsd": "Slide JSD",
 }
 
 
@@ -199,6 +207,32 @@ class SpatialClustering:
     davies_bouldin: MetricType = False
     cluster_specific_silhouette: MetricType = False
     spatial_external_ari: MetricType = False
+    per_slide_hom: MetricType = False
+    per_slide_com: MetricType = False
+    per_slide_ari: MetricType = False
+    per_slide_nmi: MetricType = False
+    per_slide_pas: MetricType = False
+    per_slide_chaos: MetricType = False
+    slide_jsd: MetricType = False
+
+    @classmethod
+    def comprehensive(cls) -> "SpatialClustering":
+        """Enable comprehensive global + per-slide spatial domain metrics."""
+        return cls(
+            hom=True,
+            com=True,
+            spatial_ari=True,
+            spatial_nmi=True,
+            per_slide_hom=True,
+            per_slide_com=True,
+            per_slide_ari=True,
+            per_slide_nmi=True,
+            slide_jsd=True,
+            chaos=True,
+            pas=True,
+            per_slide_chaos=True,
+            per_slide_pas=True,
+        )
 
     @classmethod
     def saccelerator(cls) -> "SpatialClustering":
@@ -249,6 +283,26 @@ def _call_metric_chaos(ad: AnnData, fn: Callable[..., Any]) -> float:
     else:
         chaos_fn = fn
     return chaos_fn(ad.obs[_SPATIAL_CLUSTER], ad.obsm[_SPATIAL_COORDS], **kwargs)
+
+
+def _call_metric_per_slide_pas(ad: AnnData, fn: Callable[..., Any]) -> float:
+    kwargs: Kwargs = {}
+    if isinstance(fn, partial):
+        pas_fn = fn.func
+        kwargs.update(fn.keywords or {})
+    else:
+        pas_fn = fn
+    return pas_fn(ad.obs[_SPATIAL_CLUSTER], ad.obsm[_SPATIAL_COORDS], ad.obs[_SPATIAL_SLICE], **kwargs)
+
+
+def _call_metric_per_slide_chaos(ad: AnnData, fn: Callable[..., Any]) -> float:
+    kwargs: Kwargs = {}
+    if isinstance(fn, partial):
+        chaos_fn = fn.func
+        kwargs.update(fn.keywords or {})
+    else:
+        chaos_fn = fn
+    return chaos_fn(ad.obs[_SPATIAL_CLUSTER], ad.obsm[_SPATIAL_COORDS], ad.obs[_SPATIAL_SLICE], **kwargs)
 
 
 def _call_concat_mig_scores(ad: AnnData, fn: Callable[..., Any]) -> dict[str, float]:
@@ -315,6 +369,13 @@ class MetricAnnDataAPI(Enum):
     )
     chaos = _call_metric_chaos
     pas = _call_metric_pas
+    per_slide_hom = lambda ad, fn: fn(ad.obs[_SPATIAL_LABELS], ad.obs[_SPATIAL_CLUSTER], ad.obs[_SPATIAL_SLICE])
+    per_slide_com = lambda ad, fn: fn(ad.obs[_SPATIAL_LABELS], ad.obs[_SPATIAL_CLUSTER], ad.obs[_SPATIAL_SLICE])
+    per_slide_ari = lambda ad, fn: fn(ad.obs[_SPATIAL_LABELS], ad.obs[_SPATIAL_CLUSTER], ad.obs[_SPATIAL_SLICE])
+    per_slide_nmi = lambda ad, fn: fn(ad.obs[_SPATIAL_LABELS], ad.obs[_SPATIAL_CLUSTER], ad.obs[_SPATIAL_SLICE])
+    per_slide_pas = _call_metric_per_slide_pas
+    per_slide_chaos = _call_metric_per_slide_chaos
+    slide_jsd = lambda ad, fn: fn(ad.obs[_SPATIAL_CLUSTER], ad.obs[_SPATIAL_SLICE])
 
 
 class Benchmarker:
@@ -413,6 +474,7 @@ class Benchmarker:
         spatial_cluster_key: str | dict[str, str] | None = None,
         spatial_label_key: str | None = None,
         spatial_obsm_key: str = "spatial",
+        spatial_slice_key: str | None = None,
         spatial_clustering_prepare: SpatialClusteringPrepare | None = None,
         pre_integrated_embedding_obsm_key: str | None = None,
         n_jobs: int = 1,
@@ -438,6 +500,7 @@ class Benchmarker:
         self._spatial_cluster_key = spatial_cluster_key
         self._spatial_label_key = spatial_label_key
         self._spatial_obsm_key = spatial_obsm_key
+        self._spatial_slice_key = spatial_slice_key
         self._spatial_clustering_prepare = (
             spatial_clustering_prepare
             if spatial_clustering_prepare is not None
@@ -557,15 +620,37 @@ class Benchmarker:
         """Mapping from embedding obsm key to spatial cluster ``adata.obs`` column."""
         return dict(self._spatial_cluster_obs_keys)
 
+    def _required_neighbor_ks(self) -> tuple[int, ...]:
+        ks: set[int] = set()
+        if self._bio_conservation_metrics is not None:
+            if self._bio_conservation_metrics.nmi_ari_cluster_labels_leiden is not False:
+                ks.add(15)
+            if self._bio_conservation_metrics.clisi_knn is not False:
+                ks.add(90)
+        if self._batch_correction_metrics is not None:
+            if self._batch_correction_metrics.graph_connectivity is not False:
+                ks.add(15)
+            if self._batch_correction_metrics.kbet_per_label is not False:
+                ks.add(50)
+            if self._batch_correction_metrics.ilisi_knn is not False:
+                ks.add(90)
+        return tuple(sorted(ks))
+
+    def _needs_pcr_comparison(self) -> bool:
+        return (
+            self._batch_correction_metrics is not None
+            and self._batch_correction_metrics.pcr_comparison is not False
+        )
+
     def _infer_compute_neighbors(self) -> bool:
-        if self._bio_conservation_metrics is not None or self._batch_correction_metrics is not None:
+        if self._required_neighbor_ks():
             return True
         if self._spatial_clustering_metrics is None or self._spatial_clustering_prepare is None:
             return False
         return self._spatial_clustering_prepare.cluster_graph == "embedding"
 
     def _needs_bio_batch_neighbor_graphs(self) -> bool:
-        return self._bio_conservation_metrics is not None or self._batch_correction_metrics is not None
+        return bool(self._required_neighbor_ks())
 
     def resolve_spatial_cluster_obs_key(self, emb_key: str) -> str:
         """Return the ``adata.obs`` column for predicted spatial domains of one embedding."""
@@ -617,7 +702,12 @@ class Benchmarker:
             raise ValueError("Aggregate metric weights must sum to a positive value.")
         return {metric_type: weight / weight_sum for metric_type, weight in weights.items()}
 
-    def prepare_spatial_clusters(self, force: bool = False) -> dict[str, str]:
+    def prepare_spatial_clusters(
+        self,
+        force: bool = False,
+        *,
+        precomputed_embedding_neighbors: dict[str, NeighborsResults] | None = None,
+    ) -> dict[str, str]:
         """Ensure per-embedding spatial cluster labels exist in ``adata.obs``.
 
         Parameters
@@ -639,7 +729,7 @@ class Benchmarker:
             prepare_cfg = replace(prepare_cfg, overwrite=True)
 
         embedding_neighbors: dict[str, NeighborsResults] = {}
-        if prepare_cfg.cluster_graph == "embedding":
+        if prepare_cfg.cluster_graph == "embedding" and prepare_cfg.cluster_method == "leiden":
             k_embed = prepare_cfg.embedding_neighbor_k
             for emb_key in iter_progress(
                 self._embedding_obsm_keys,
@@ -647,10 +737,19 @@ class Benchmarker:
                 disable=not self._progress_bar,
                 total=len(self._embedding_obsm_keys),
             ):
-                ad = AnnData(self._adata.obsm[emb_key])
-                embedding_neighbors[emb_key] = pynndescent(
-                    ad.X, n_neighbors=k_embed, random_state=0, n_jobs=self._n_jobs
+                obs_key = resolve_spatial_cluster_obs_key(
+                    emb_key, self._spatial_cluster_key, self._embedding_obsm_keys
                 )
+                if obs_key in self._adata.obs and not prepare_cfg.overwrite:
+                    continue
+                if precomputed_embedding_neighbors is not None and emb_key in precomputed_embedding_neighbors:
+                    embedding_neighbors[emb_key] = precomputed_embedding_neighbors[emb_key].subset_neighbors(
+                        n=k_embed
+                    )
+                else:
+                    embedding_neighbors[emb_key] = pynndescent(
+                        self._adata.obsm[emb_key], n_neighbors=k_embed, random_state=0, n_jobs=self._n_jobs
+                    )
 
         pas_k = _get_pas_k(self._spatial_clustering_metrics)
 
@@ -679,19 +778,45 @@ class Benchmarker:
         """
         gc.collect()
 
-        # Compute PCA
-        if self._pre_integrated_embedding_obsm_key is None and self._needs_bio_batch_neighbor_graphs():
+        # Compute PCA only when pcr_comparison is enabled and no pre-integrated key was provided
+        if self._pre_integrated_embedding_obsm_key is None and self._needs_pcr_comparison():
             # This is how scib does it
             # https://github.com/theislab/scib/blob/896f689e5fe8c57502cb012af06bed1a9b2b61d2/scib/metrics/pcr.py#L197
             sc.tl.pca(self._adata, svd_solver=self._solver, use_highly_variable=False)
             self._pre_integrated_embedding_obsm_key = "X_pca"
+
+        bio_batch_ks = self._required_neighbor_ks()
+        need_spatial_emb_knn = (
+            self._spatial_clustering_metrics is not None
+            and self._spatial_clustering_prepare is not None
+            and self._spatial_clustering_prepare.cluster_method == "leiden"
+            and self._spatial_clustering_prepare.cluster_graph == "embedding"
+        )
+        shared_emb_neighbors: dict[str, NeighborsResults] = {}
+        if self._compute_neighbors and bio_batch_ks:
+            max_k = max(bio_batch_ks)
+            if need_spatial_emb_knn and self._spatial_clustering_prepare is not None:
+                max_k = max(max_k, self._spatial_clustering_prepare.embedding_neighbor_k)
+            for emb_key in iter_progress(
+                self._embedding_obsm_keys,
+                description="[bold cyan]Computing embedding neighbors…[/]",
+                disable=not self._progress_bar,
+                total=len(self._embedding_obsm_keys),
+            ):
+                emb_mat = self._adata.obsm[emb_key]
+                if neighbor_computer is not None:
+                    shared_emb_neighbors[emb_key] = neighbor_computer(emb_mat, max_k)
+                else:
+                    shared_emb_neighbors[emb_key] = pynndescent(
+                        emb_mat, n_neighbors=max_k, random_state=0, n_jobs=self._n_jobs
+                    )
 
         if self._spatial_clustering_metrics is not None:
             print_status(
                 "[bold cyan]Clustering spatial domains…[/]",
                 disable=not self._progress_bar,
             )
-            self.prepare_spatial_clusters()
+            self.prepare_spatial_clusters(precomputed_embedding_neighbors=shared_emb_neighbors or None)
 
         for emb_key in self._embedding_obsm_keys:
             self._emb_adatas[emb_key] = AnnData(self._adata.obsm[emb_key], obs=self._adata.obs)
@@ -725,6 +850,10 @@ class Benchmarker:
                 cluster_obs_key = self.resolve_spatial_cluster_obs_key(emb_key)
                 self._emb_adatas[emb_key].obs[_SPATIAL_CLUSTER] = np.asarray(self._adata.obs[cluster_obs_key].values)
                 self._emb_adatas[emb_key].obsm[_SPATIAL_COORDS] = np.asarray(self._adata.obsm[self._spatial_obsm_key])
+                slice_key = self._spatial_slice_key if self._spatial_slice_key is not None else self._batch_key
+                if slice_key not in self._adata.obs:
+                    raise ValueError(f"Spatial slice key `{slice_key}` not found in `adata.obs`.")
+                self._emb_adatas[emb_key].obs[_SPATIAL_SLICE] = np.asarray(self._adata.obs[slice_key].values)
                 if (
                     self._spatial_neighbors is not None
                     and self._spatial_clustering_prepare is not None
@@ -732,22 +861,13 @@ class Benchmarker:
                 ):
                     self._emb_adatas[emb_key].uns[_SPATIAL_NEIGHBORS] = self._spatial_neighbors
 
-        # Compute neighbors
-        if self._compute_neighbors:
-            max_k = max(self._neighbor_values)
-            for emb_key, ad in iter_progress(
-                self._emb_adatas.items(),
-                description="[bold cyan]Computing embedding neighbors…[/]",
-                disable=not self._progress_bar,
-                total=len(self._emb_adatas),
-            ):
-                if neighbor_computer is not None:
-                    neigh_result = neighbor_computer(ad.X, max_k)
-                else:
-                    neigh_result = pynndescent(ad.X, n_neighbors=max_k, random_state=0, n_jobs=self._n_jobs)
-                for n in self._neighbor_values:
+        # Subset or compute bio/batch neighbors
+        if self._compute_neighbors and bio_batch_ks:
+            for emb_key, ad in self._emb_adatas.items():
+                neigh_result = shared_emb_neighbors[emb_key]
+                for n in bio_batch_ks:
                     ad.uns[f"{n}_neighbor_res"] = neigh_result.subset_neighbors(n=n)
-        elif self._needs_bio_batch_neighbor_graphs():
+        elif not self._compute_neighbors and self._needs_bio_batch_neighbor_graphs():
             warnings.warn(
                 "Bio/batch metrics require embedding neighbors but `compute_neighbors=False`.",
                 UserWarning,
@@ -772,6 +892,9 @@ class Benchmarker:
             for met_col in self._metric_collection_dict.values()
         )
 
+        pcr_pre_cache: dict[tuple[tuple[str, Any], ...], float] = {}
+        exact_spatial_pas_cache: dict[tuple[int, bool], NeighborsResults] = {}
+
         print_status("[bold cyan]Running benchmark metrics…[/]", disable=not self._progress_bar)
         with NestedBenchmarkProgress(
             disable=not self._progress_bar,
@@ -780,6 +903,7 @@ class Benchmarker:
         ) as prog:
             for emb_key, ad in self._emb_adatas.items():
                 prog.start_embedding(emb_key)
+                mi_matrix_cache: dict[tuple[tuple[str, Any], ...], dict[str, Any]] = {}
                 for metric_type, metric_name, use_metric_or_kwargs in self._iter_enabled_metrics():
                     gc.collect()
                     prog.set_metric(metric_type, metric_name)
@@ -788,20 +912,81 @@ class Benchmarker:
                     metric_kwargs = (
                         dict(use_metric_or_kwargs) if isinstance(use_metric_or_kwargs, dict) else {}
                     )
+                    if metric_name == "pcr_comparison" and "pcr_pre" not in metric_kwargs:
+                        pcr_kw = {k: v for k, v in metric_kwargs.items() if k != "scale"}
+                        pcr_cache_key = tuple(sorted(pcr_kw.items()))
+                        if pcr_cache_key not in pcr_pre_cache:
+                            pcr_pre_cache[pcr_cache_key] = scdice_metrics.utils.principal_component_regression(
+                                ad.obsm[_X_PRE], ad.obs[_BATCH], categorical=True, **pcr_kw
+                            )
+                        metric_kwargs["pcr_pre"] = pcr_pre_cache[pcr_cache_key]
                     if self._spatial_clustering_prepare is not None:
                         if metric_name == "pas":
                             metric_kwargs.setdefault(
                                 "reuse_spatial_neighbors",
                                 self._spatial_clustering_prepare.reuse_spatial_neighbors_for_pas,
                             )
-                        elif metric_name == "chaos":
+                            if (
+                                not metric_kwargs["reuse_spatial_neighbors"]
+                                and len(self._emb_adatas) > 1
+                            ):
+                                pas_k = int(metric_kwargs.get("k", 10))
+                                pas_std = bool(metric_kwargs.get("standardize", False))
+                                if ad.n_obs > pas_k:
+                                    cache_key = (pas_k, pas_std)
+                                    if cache_key not in exact_spatial_pas_cache:
+                                        from scipy.spatial import cKDTree
+                                        from sklearn.preprocessing import StandardScaler
+
+                                        coords = np.asarray(ad.obsm[_SPATIAL_COORDS], dtype=float)
+                                        if pas_std:
+                                            coords = StandardScaler().fit_transform(coords)
+                                        tree = cKDTree(coords)
+                                        _, nn_idx = tree.query(coords, k=pas_k + 1, workers=-1)
+                                        nn_idx = np.atleast_2d(np.asarray(nn_idx))
+                                        exact_spatial_pas_cache[cache_key] = NeighborsResults(
+                                            indices=nn_idx,
+                                            distances=np.zeros_like(nn_idx, dtype=float),
+                                        )
+                                    metric_kwargs["spatial_neighbors"] = exact_spatial_pas_cache[cache_key]
+                                    metric_kwargs["reuse_spatial_neighbors"] = True
+                        elif metric_name in {"chaos", "per_slide_chaos"}:
                             metric_kwargs.setdefault(
                                 "use_knn",
                                 self._spatial_clustering_prepare.chaos_use_knn,
                             )
-                    if metric_kwargs:
-                        metric_fn = partial(metric_fn, **metric_kwargs)
-                    metric_value = getattr(MetricAnnDataAPI, metric_name)(ad, metric_fn)
+                    if (
+                        metric_name in {"specificity_gap", "mi_matrix_aggregates"}
+                        and _STRUCTURED_BLOCKS in ad.uns
+                    ):
+                        kw_key = tuple(sorted(metric_kwargs.items()))
+                        if metric_name == "mi_matrix_aggregates" and kw_key in mi_matrix_cache:
+                            mat_info = mi_matrix_cache[kw_key]
+                            metric_value = scdice_metrics.mi_matrix_aggregates(
+                                mat_info["mi_matrix"],
+                                block_ids=mat_info["block_ids"],
+                                factor_names=mat_info["factor_names"],
+                                alignment=ad.uns.get(_STRUCTURED_ALIGNMENT),
+                            )
+                        elif metric_name == "mi_matrix_aggregates" and not metric_kwargs:
+                            mat_info = scdice_metrics.mi_matrix_smi(
+                                ad.uns[_STRUCTURED_BLOCKS], ad.uns[_DISENTANGLEMENT_FACTORS]
+                            )
+                            mi_matrix_cache[kw_key] = mat_info
+                            metric_value = scdice_metrics.mi_matrix_aggregates(
+                                mat_info["mi_matrix"],
+                                block_ids=mat_info["block_ids"],
+                                factor_names=mat_info["factor_names"],
+                                alignment=ad.uns.get(_STRUCTURED_ALIGNMENT),
+                            )
+                        else:
+                            if metric_kwargs:
+                                metric_fn = partial(metric_fn, **metric_kwargs)
+                            metric_value = getattr(MetricAnnDataAPI, metric_name)(ad, metric_fn)
+                    else:
+                        if metric_kwargs:
+                            metric_fn = partial(metric_fn, **metric_kwargs)
+                        metric_value = getattr(MetricAnnDataAPI, metric_name)(ad, metric_fn)
                     if isinstance(metric_value, dict):
                         for k, v in metric_value.items():
                             self._results.loc[f"{metric_name}_{k}", emb_key] = v

@@ -68,7 +68,7 @@ def _get_expression_matrix(
     obsm_key: str | None,
     layer: str | None,
     use_raw: bool,
-) -> np.ndarray:
+) -> np.ndarray | sparse.spmatrix:
     if obsm_key is not None:
         if obsm_key not in adata.obsm:
             raise ValueError(f"context {context_name!r} is missing obsm[{obsm_key!r}].")
@@ -85,8 +85,15 @@ def _get_expression_matrix(
         matrix = adata.X
 
     if sparse.issparse(matrix):
-        matrix = matrix.toarray()
-    matrix = np.asarray(matrix, dtype=float)
+        if matrix.ndim != 2:
+            raise ValueError(
+                f"context {context_name!r} expression matrix must be 2-dimensional; got shape {matrix.shape}."
+            )
+        if not np.all(np.isfinite(matrix.data)):
+            raise ValueError(f"context {context_name!r} expression matrix contains non-finite values.")
+        return matrix.tocsr()
+
+    matrix = np.asarray(matrix)
     if matrix.ndim != 2:
         raise ValueError(
             f"context {context_name!r} expression matrix must be 2-dimensional; got shape {matrix.shape}."
@@ -96,10 +103,12 @@ def _get_expression_matrix(
     return matrix
 
 
-def _group_mean(matrix: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def _group_mean(matrix: np.ndarray | sparse.spmatrix, mask: np.ndarray) -> np.ndarray:
     if mask.sum() == 0:
         raise ValueError("Cannot compute a group mean over zero cells.")
-    return matrix[mask].mean(axis=0)
+    if sparse.issparse(matrix):
+        return np.asarray(matrix[mask].mean(axis=0)).ravel().astype(np.float64, copy=False)
+    return np.asarray(matrix[mask].mean(axis=0, dtype=np.float64), dtype=np.float64).ravel()
 
 
 def _context_deltas(
@@ -121,21 +130,53 @@ def _context_deltas(
         use_raw=use_raw,
     )
     perturbations = adata.obs[perturbation_key].astype(str).to_numpy()
-    control_mask = perturbations == str(control)
-    if not control_mask.any():
+    uniq_perts, codes = np.unique(perturbations, return_inverse=True)
+    counts_arr = np.bincount(codes)
+
+    ctrl_str = str(control)
+    ctrl_matches = np.flatnonzero(uniq_perts == ctrl_str)
+    if ctrl_matches.size == 0:
         raise ValueError(f"context {context_name!r} has no cells with control label {control!r}.")
-    control_mean = _group_mean(matrix, control_mask)
-    n_control = int(control_mask.sum())
+    ctrl_idx = int(ctrl_matches[0])
+    n_control = int(counts_arr[ctrl_idx])
     feature_names = _resolve_feature_names(adata, obsm_key, matrix.shape[1])
+
+    kept_indices = [
+        i
+        for i, p in enumerate(uniq_perts)
+        if i == ctrl_idx or int(counts_arr[i]) >= min_cells
+    ]
+    row_remap = np.full(len(uniq_perts), -1, dtype=np.int64)
+    for out_row, orig_idx in enumerate(kept_indices):
+        row_remap[orig_idx] = out_row
+
+    mapped_rows = row_remap[codes]
+    keep_cell = mapped_rows >= 0
+    cell_indices = np.flatnonzero(keep_cell)
+    group_rows = mapped_rows[keep_cell]
+    weights = 1.0 / counts_arr[codes[keep_cell]].astype(np.float64)
+    W = sparse.csr_matrix(
+        (weights, (group_rows, cell_indices)),
+        shape=(len(kept_indices), matrix.shape[0]),
+    )
+    means_raw = W @ matrix
+    group_means = (
+        np.asarray(means_raw.toarray(), dtype=np.float64)
+        if sparse.issparse(means_raw)
+        else np.asarray(means_raw, dtype=np.float64)
+    )
+
+    ctrl_out_row = int(row_remap[ctrl_idx])
+    control_mean = group_means[ctrl_out_row]
 
     deltas: dict[str, np.ndarray] = {}
     counts: dict[str, int] = {}
-    for pert in sorted(set(perturbations) - {str(control)}):
-        mask = perturbations == pert
-        n_cells = int(mask.sum())
-        if n_cells >= min_cells:
-            deltas[pert] = _group_mean(matrix, mask) - control_mean
-            counts[pert] = n_cells
+    for out_row, orig_idx in enumerate(kept_indices):
+        if orig_idx == ctrl_idx:
+            continue
+        pert = str(uniq_perts[orig_idx])
+        deltas[pert] = group_means[out_row] - control_mean
+        counts[pert] = int(counts_arr[orig_idx])
 
     return deltas, counts, n_control, feature_names, matrix.shape[1]
 

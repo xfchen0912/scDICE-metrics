@@ -346,3 +346,36 @@ def test_task_validates_explicit_reference_vector_lengths(swap_adata):
     task.perturbed_centroid_reference = np.zeros(3)
     with pytest.raises(ValueError, match="perturbed_centroid_reference length"):
         CounterfactualBenchmarker(tasks=[task], progress_bar=False)
+
+
+def test_counterfactual_benchmarker_preaggregated_profiles_match_direct(swap_adata):
+    from scdice_metrics.metrics._counterfactual import delta_spearman, pseudobulk_pearson
+
+    specs = make_swap_specs(
+        swap_adata,
+        swap_type="condition",
+        source_value="REF",
+        target_value="CRC",
+        cell_types=["Fibroblast", "Myeloid"],
+        match_other_factor=False,
+        min_source_cells=5,
+        min_target_cells=5,
+    )
+    tasks = [_build_task_from_spec(swap_adata, spec, _perfect_predictions(swap_adata, spec)) for spec in specs]
+    bm = CounterfactualBenchmarker(
+        tasks=tasks,
+        counterfactual_metrics=Counterfactual(
+            pseudobulk_pearson=True,
+            delta_spearman=True,
+            energy_distance=False,
+            knn_jaccard_deltapert=False,
+        ),
+        progress_bar=False,
+    )
+    bm.benchmark()
+    res = bm.get_results(long_format=True)
+    for task in tasks:
+        method_name, pred = next(iter(task.predicted.items()))
+        sub = res[(res["task_id"] == task.task_id) & (res["method"] == method_name)].set_index("metric")["value"]
+        assert sub["pseudobulk_pearson"] == pytest.approx(pseudobulk_pearson(task.observed, pred), abs=1e-12)
+        assert sub["delta_spearman"] == pytest.approx(delta_spearman(task.observed, pred, task.reference), abs=1e-12)

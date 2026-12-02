@@ -74,7 +74,7 @@ def observed_lfc_pm(
     }
     if len(ko) < min_g_cells or len(ref) < min_g_cells:
         return None, info
-    return pseudobulk_lfc(to_dense(adata[ko].X), to_dense(adata[ref].X)), info
+    return pseudobulk_lfc(adata.X[ko], adata.X[ref]), info
 
 
 def observed_lfc_pm_niche(adata, gene: str, niche_bin: int, min_g_cells: int) -> np.ndarray | None:
@@ -88,7 +88,7 @@ def observed_lfc_pm_niche(adata, gene: str, niche_bin: int, min_g_cells: int) ->
         ctrl = np.where(canon == CTRL)[0]
     if len(ko) < min_g_cells or len(ctrl) < min_g_cells:
         return None
-    return pseudobulk_lfc(to_dense(adata[ko].X), to_dense(adata[ctrl].X))
+    return pseudobulk_lfc(adata.X[ko], adata.X[ctrl])
 
 
 def observed_lfc_pm_unseen_cross_slide(

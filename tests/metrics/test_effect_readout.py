@@ -63,3 +63,19 @@ def test_ml1_is_not_l1m():
 def test_invalid_spec_rejects_bad_epsilon():
     with pytest.raises(ValueError):
         EffectReadoutSpec(profile="log_mean_log1p_normalized", epsilon=0.0)
+
+
+def test_sparse_vs_dense_effect_readout_parity():
+    from scipy import sparse
+
+    rng = np.random.default_rng(7)
+    counts_dense = np.where(rng.random((35, 16)) < 0.7, 0.0, rng.integers(1, 30, size=(35, 16))).astype(np.float32)
+    counts_csr = sparse.csr_matrix(counts_dense)
+
+    norm_dense = counts_to_log1p_normalized(counts_dense)
+    norm_csr = counts_to_log1p_normalized(counts_csr)
+    assert np.allclose(norm_csr, norm_dense, atol=1e-12)
+
+    log1p_csr = sparse.csr_matrix(norm_dense)
+    assert np.allclose(profile_ml1(log1p_csr), profile_ml1(norm_dense), atol=1e-12)
+    assert np.allclose(profile_l1m(log1p_csr), profile_l1m(norm_dense), atol=1e-12)

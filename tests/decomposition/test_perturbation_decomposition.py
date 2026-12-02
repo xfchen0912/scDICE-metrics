@@ -378,3 +378,39 @@ def test_transferable_fraction_accepts_perturbation_alias():
         min_cells=30,
     )
     assert result.transferable_fraction("perturbation") == result.transferable_fraction("factor_b")
+
+
+def test_sparse_x_exact_parity_with_dense():
+    dense0 = _make_context_adata(
+        context_offset=0.0,
+        perturbations={"PERT_A": (1.5, 35), "PERT_B": (2.5, 35)},
+        use_obsm=False,
+    )
+    dense1 = _make_context_adata(
+        context_offset=3.0,
+        perturbations={"PERT_A": (1.5, 35), "PERT_B": (2.5, 35)},
+        use_obsm=False,
+    )
+    sparse0 = dense0.copy()
+    sparse1 = dense1.copy()
+    sparse0.X = sparse.csr_matrix(dense0.X)
+    sparse1.X = sparse.csr_matrix(dense1.X)
+
+    res_dense = prepare_perturbation_responses(
+        [dense0, dense1],
+        context_names=["c0", "c1"],
+        perturbation_key="gene",
+        control="non-targeting",
+        obsm_key=None,
+        min_cells=30,
+    )
+    res_sparse = prepare_perturbation_responses(
+        [sparse0, sparse1],
+        context_names=["c0", "c1"],
+        perturbation_key="gene",
+        control="non-targeting",
+        obsm_key=None,
+        min_cells=30,
+    )
+    assert res_dense.perturbations == res_sparse.perturbations
+    assert np.allclose(res_dense.responses, res_sparse.responses, atol=1e-12)

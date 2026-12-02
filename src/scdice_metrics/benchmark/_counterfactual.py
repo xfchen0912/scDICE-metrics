@@ -784,10 +784,19 @@ def _flatten_metric_outputs(metric_name: str, raw: float | dict[str, float], kwa
     return {metric_name: float(raw)}
 
 
-def _cellsimbench_kwargs(task: CounterfactualTask | None) -> dict[str, Any]:
+_CELL_LEVEL_METRICS = frozenset({"energy_distance", "mmd_rbf", "mean_gene_wasserstein"})
+_PB_LOG1P_METRICS = frozenset({"pseudobulk_log1p_delta", "pseudobulk_log1p_reference_delta"})
+
+
+def _cellsimbench_kwargs(
+    task: CounterfactualTask | None,
+    *,
+    dataset_mean_override: Any = None,
+) -> dict[str, Any]:
     if task is None:
         return {}
-    return {"dataset_mean": task.dataset_mean, "deg": task.deg}
+    ds_mean = dataset_mean_override if dataset_mean_override is not None else task.dataset_mean
+    return {"dataset_mean": ds_mean, "deg": task.deg}
 
 
 def _run_metric(
@@ -798,9 +807,14 @@ def _run_metric(
     kwargs: dict[str, Any],
     *,
     task: CounterfactualTask | None = None,
+    dataset_mean_override: Any = None,
 ) -> dict[str, float]:
     metric_fn = METRIC_FUNCTIONS[metric_name]
-    cs_kwargs = _cellsimbench_kwargs(task) if metric_name in CELLSIMBENCH_TASK_KWARGS_METRICS else {}
+    cs_kwargs = (
+        _cellsimbench_kwargs(task, dataset_mean_override=dataset_mean_override)
+        if metric_name in CELLSIMBENCH_TASK_KWARGS_METRICS
+        else {}
+    )
     if metric_name in TASK_VECTOR_METRICS:
         task_field, keyword = TASK_VECTOR_METRICS[metric_name]
         vector = getattr(task, task_field, None) if task is not None else None
@@ -831,6 +845,9 @@ def _append_panel_metric_rows(
     tasks: Sequence[CounterfactualTask],
     enabled: dict[str, dict[str, Any]],
     rows: list[dict[str, Any]],
+    *,
+    precomputed_task_profiles: dict[str, tuple[np.ndarray, np.ndarray | None, dict[str, Any], int, int]] | None = None,
+    precomputed_pred_profiles: dict[tuple[str, str], tuple[np.ndarray, int]] | None = None,
 ) -> None:
     if not enabled:
         return
@@ -839,34 +856,63 @@ def _append_panel_metric_rows(
     for task in tasks:
         methods.update(task.predicted.keys())
 
+    truth_profiles_all: dict[str, np.ndarray] = {}
+    ds_means_all: dict[str, np.ndarray | None] = {}
+    metadata_all: dict[str, dict[str, Any]] = {}
+    n_obs_all: dict[str, int] = {}
+    n_ref_all: dict[str, int] = {}
+
+    for task in tasks:
+        tid = task.task_id
+        if precomputed_task_profiles is not None and tid in precomputed_task_profiles:
+            obs_m, ds_m, meta, n_o, n_r = precomputed_task_profiles[tid]
+        else:
+            obs_m = _mean_profile(task.observed, name="observed")
+            ds_m = _mean_profile(task.dataset_mean, name="dataset_mean") if task.dataset_mean is not None else None
+            meta = _task_metadata_row(task)
+            n_o = _n_units(task.observed)
+            n_r = _n_units(task.reference)
+        truth_profiles_all[tid] = obs_m
+        ds_means_all[tid] = ds_m
+        metadata_all[tid] = meta
+        n_obs_all[tid] = n_o
+        n_ref_all[tid] = n_r
+
     for method in methods:
         pred_profiles: dict[str, np.ndarray] = {}
         truth_profiles: dict[str, np.ndarray] = {}
         pred_deltamean: dict[str, np.ndarray] = {}
         truth_deltamean: dict[str, np.ndarray] = {}
-        metadata_by_task: dict[str, dict[str, Any]] = {}
+        task_ids: list[str] = []
+        n_pred_map: dict[str, int] = {}
 
         for task in tasks:
             if method not in task.predicted:
                 continue
             tid = task.task_id
-            metadata_by_task[tid] = _task_metadata_row(task)
-            truth_profiles[tid] = _mean_profile(task.observed, name="observed")
-            pred_profiles[tid] = _mean_profile(task.predicted[method], name="predicted")
-            if task.dataset_mean is not None:
-                mean = _mean_profile(task.dataset_mean, name="dataset_mean")
-                truth_deltamean[tid] = truth_profiles[tid] - mean
-                pred_deltamean[tid] = pred_profiles[tid] - mean
+            task_ids.append(tid)
+            truth_profiles[tid] = truth_profiles_all[tid]
+            if precomputed_pred_profiles is not None and (method, tid) in precomputed_pred_profiles:
+                pred_m, n_p = precomputed_pred_profiles[(method, tid)]
+            else:
+                pred_raw = task.predicted[method]
+                pred_m = _mean_profile(pred_raw, name="predicted")
+                n_p = _n_units(pred_raw)
+            pred_profiles[tid] = pred_m
+            n_pred_map[tid] = n_p
+            ds_m = ds_means_all[tid]
+            if ds_m is not None:
+                truth_deltamean[tid] = truth_profiles[tid] - ds_m
+                pred_deltamean[tid] = pred_m - ds_m
 
         if len(pred_profiles) < 2:
             continue
 
-        task_ids = list(pred_profiles.keys())
-        meta_rows = [metadata_by_task[tid] for tid in task_ids]
+        meta_rows = [metadata_all[tid] for tid in task_ids]
         cov_groups = _covariate_groups(task_ids, meta_rows)
 
-        pred_df = pd.DataFrame.from_dict(pred_profiles, orient="index")
-        truth_df = pd.DataFrame.from_dict(truth_profiles, orient="index")
+        pred_df = pd.DataFrame(np.vstack([pred_profiles[tid] for tid in task_ids]), index=task_ids)
+        truth_df = pd.DataFrame(np.vstack([truth_profiles[tid] for tid in task_ids]), index=task_ids)
 
         panel_scores: dict[str, dict[str, float]] = {}
         if "nir" in enabled:
@@ -875,16 +921,14 @@ def _append_panel_metric_rows(
             panel_scores["pds"] = pds_scores(pred_df, truth_df, covariate_groups=cov_groups)
         if "knn_jaccard_deltapert" in enabled and len(pred_deltamean) >= 2:
             k = int(enabled["knn_jaccard_deltapert"].get("k", 20))
-            pred_dm = pd.DataFrame.from_dict(pred_deltamean, orient="index")
-            truth_dm = pd.DataFrame.from_dict(truth_deltamean, orient="index")
+            dm_ids = list(pred_deltamean.keys())
+            pred_dm = pd.DataFrame(np.vstack([pred_deltamean[tid] for tid in dm_ids]), index=dm_ids)
+            truth_dm = pd.DataFrame(np.vstack([truth_deltamean[tid] for tid in dm_ids]), index=dm_ids)
             panel_scores["knn_jaccard_deltapert"] = knn_jaccard_deltapert(pred_dm, truth_dm, k=k)
 
         for metric_name, scores in panel_scores.items():
             info = _metric_info(metric_name)
-            for task in tasks:
-                if method not in task.predicted:
-                    continue
-                tid = task.task_id
+            for tid in task_ids:
                 if tid not in scores:
                     continue
                 rows.append(
@@ -896,10 +940,10 @@ def _append_panel_metric_rows(
                         "metric_group": info["group"],
                         "value": float(scores[tid]),
                         "higher_is_better": info["higher_is_better"],
-                        "n_observed": _n_units(task.observed),
-                        "n_predicted": _n_units(task.predicted[method]),
-                        "n_reference": _n_units(task.reference),
-                        **_task_metadata_row(task),
+                        "n_observed": n_obs_all[tid],
+                        "n_predicted": n_pred_map[tid],
+                        "n_reference": n_ref_all[tid],
+                        **metadata_all[tid],
                     }
                 )
 
@@ -950,6 +994,13 @@ class CounterfactualBenchmarker:
         }
         rows: list[dict[str, Any]] = []
 
+        need_mean_profile = bool(panel_enabled) or any(
+            m not in _CELL_LEVEL_METRICS and m not in _PB_LOG1P_METRICS for m, _ in per_task_enabled
+        )
+        need_pb_log1p = any(m in _PB_LOG1P_METRICS for m, _ in per_task_enabled)
+        precomputed_task_profiles: dict[str, tuple[np.ndarray, np.ndarray | None, dict[str, Any], int, int]] = {}
+        precomputed_pred_profiles: dict[tuple[str, str], tuple[np.ndarray, int]] = {}
+
         print_status("[bold cyan]Running counterfactual benchmark metrics…[/]", disable=not self._progress_bar)
         for task in iter_progress(
             self.tasks,
@@ -958,17 +1009,54 @@ class CounterfactualBenchmarker:
             total=len(self.tasks),
         ):
             metadata = _task_metadata_row(task)
+            n_obs = _n_units(task.observed)
+            n_ref = _n_units(task.reference)
+            obs_mean = _mean_profile(task.observed, name="observed") if need_mean_profile else None
+            ref_mean = (
+                _mean_profile(task.reference, name="reference")
+                if (need_mean_profile and task.reference is not None)
+                else None
+            )
+            ds_mean = (
+                _mean_profile(task.dataset_mean, name="dataset_mean")
+                if (need_mean_profile and task.dataset_mean is not None)
+                else None
+            )
+            if obs_mean is not None:
+                precomputed_task_profiles[task.task_id] = (obs_mean, ds_mean, metadata, n_obs, n_ref)
+
+            obs_pb = _pseudobulk_log1p_profile(task.observed, name="observed") if need_pb_log1p else None
+            ref_pb = (
+                _pseudobulk_log1p_profile(task.reference, name="reference")
+                if (need_pb_log1p and task.reference is not None)
+                else None
+            )
+
             for method, predicted in task.predicted.items():
+                n_pred = _n_units(predicted)
+                pred_mean = _mean_profile(predicted, name="predicted") if need_mean_profile else None
+                if pred_mean is not None:
+                    precomputed_pred_profiles[(method, task.task_id)] = (pred_mean, n_pred)
+                pred_pb = _pseudobulk_log1p_profile(predicted, name="predicted") if need_pb_log1p else None
+
                 for metric_name, metric_kwargs in per_task_enabled:
                     if metric_name not in METRIC_FUNCTIONS:
                         continue
+                    if metric_name in _CELL_LEVEL_METRICS:
+                        obs_in, pred_in, ref_in = task.observed, predicted, task.reference
+                    elif metric_name in _PB_LOG1P_METRICS:
+                        obs_in, pred_in, ref_in = obs_pb, pred_pb, ref_pb
+                    else:
+                        obs_in, pred_in, ref_in = obs_mean, pred_mean, ref_mean
+
                     values = _run_metric(
                         metric_name,
-                        task.observed,
-                        predicted,
-                        task.reference,
+                        obs_in,
+                        pred_in,
+                        ref_in,
                         metric_kwargs,
                         task=task,
+                        dataset_mean_override=ds_mean,
                     )
                     for metric_key, metric_value in values.items():
                         info = _metric_info(metric_key)
@@ -981,14 +1069,20 @@ class CounterfactualBenchmarker:
                                 "metric_group": info["group"],
                                 "value": metric_value,
                                 "higher_is_better": info["higher_is_better"],
-                                "n_observed": _n_units(task.observed),
-                                "n_predicted": _n_units(predicted),
-                                "n_reference": _n_units(task.reference),
+                                "n_observed": n_obs,
+                                "n_predicted": n_pred,
+                                "n_reference": n_ref,
                                 **metadata,
                             }
                         )
 
-        _append_panel_metric_rows(self.tasks, panel_enabled, rows)
+        _append_panel_metric_rows(
+            self.tasks,
+            panel_enabled,
+            rows,
+            precomputed_task_profiles=precomputed_task_profiles if need_mean_profile else None,
+            precomputed_pred_profiles=precomputed_pred_profiles if need_mean_profile else None,
+        )
 
         self._results = pd.DataFrame(rows)
         self._benchmarked = True
@@ -1014,9 +1108,11 @@ class CounterfactualBenchmarker:
             if col not in df.columns:
                 df[col] = np.nan
 
+        if aggregate not in ("mean", "median"):
+            raise ValueError("aggregate must be 'mean' or 'median'.")
         grouped = (
             df.groupby(PARTITION_COLUMNS + ["method", "metric"], dropna=False)["value"]
-            .agg(lambda s: _aggregate(s, aggregate))
+            .agg(aggregate)
             .reset_index()
         )
         wide = grouped.pivot_table(
@@ -1041,22 +1137,24 @@ class CounterfactualBenchmarker:
             if col not in df.columns:
                 df[col] = np.nan
 
+        if aggregate not in ("mean", "median"):
+            raise ValueError("aggregate must be 'mean' or 'median'.")
         if by_cell_type:
             group_cols = PARTITION_COLUMNS + ["method", "cell_type", "metric"]
             summary = (
                 df.groupby(group_cols, dropna=False)["value"]
-                .agg(lambda s: _aggregate(s, aggregate))
+                .agg(aggregate)
                 .reset_index()
             )
         else:
             stage1 = (
                 df.groupby(PARTITION_COLUMNS + ["method", "cell_type", "metric"], dropna=False)["value"]
-                .agg(lambda s: _aggregate(s, aggregate))
+                .agg(aggregate)
                 .reset_index()
             )
             summary = (
                 stage1.groupby(PARTITION_COLUMNS + ["method", "metric"], dropna=False)["value"]
-                .agg(lambda s: _aggregate(s, aggregate))
+                .agg(aggregate)
                 .reset_index()
             )
 

@@ -88,7 +88,7 @@ def observed_lfc_spac_seen_patch_niche(
     if len(ko_idx) < min_g_cells or len(una_b) < min_g_cells:
         return None
 
-    obs_full = pseudobulk_lfc(to_dense(adata[ko_idx].X), to_dense(adata[una_b].X))
+    obs_full = pseudobulk_lfc(adata.X[ko_idx], adata.X[una_b])
     if target_gene_names is None:
         return obs_full
     return to_axis(obs_full, prep_names, np.asarray(target_gene_names, dtype=str))

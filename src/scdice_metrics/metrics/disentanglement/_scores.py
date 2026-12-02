@@ -124,7 +124,12 @@ def specificity_gap_scores(
     **kwargs: object,
 ) -> dict[str, float]:
     """NSG macro score for aligned structured blocks."""
-    mat_info = mi_matrix_smi(latent_blocks, factors, **kwargs)  # type: ignore[arg-type]
+    aligned_blocks = sorted(alignment.keys())
+    aligned_factors = list(dict.fromkeys(alignment[b] for b in aligned_blocks))
+    call_kwargs = dict(kwargs)
+    call_kwargs.setdefault("block_ids", aligned_blocks)
+    call_kwargs.setdefault("factor_names", aligned_factors)
+    mat_info = mi_matrix_smi(latent_blocks, factors, **call_kwargs)  # type: ignore[arg-type]
     nsg = aligned_specificity_from_matrix(
         mat_info["mi_matrix"],
         block_ids=mat_info["block_ids"],

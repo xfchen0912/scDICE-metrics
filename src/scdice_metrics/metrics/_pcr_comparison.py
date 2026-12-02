@@ -9,6 +9,7 @@ def pcr_comparison(
     X_post: NdArray,
     covariate: NdArray,
     scale: bool = True,
+    pcr_pre: float | None = None,
     **kwargs,
 ) -> float:
     """Principal component regression (PCR) comparison :cite:p:`buttner2018`.
@@ -26,6 +27,8 @@ def pcr_comparison(
     scale
         Whether to scale the score between 0 and 1. If True, larger values correspond to
         larger differences in variance contributions between `X_pre` and `X_post`.
+    pcr_pre
+        Optional precomputed PCR score for ``X_pre`` to avoid redundant PCA/regression across embeddings.
     kwargs
         Keyword arguments passed into :func:`~scdice_metrics.principal_component_regression`.
 
@@ -40,7 +43,8 @@ def pcr_comparison(
     if covariate.shape[0] != X_pre.shape[0]:
         raise ValueError("Dimension mismatch: `X_pre` and `covariate` must have the same number of samples.")
 
-    pcr_pre = principal_component_regression(X_pre, covariate, **kwargs)
+    if pcr_pre is None:
+        pcr_pre = principal_component_regression(X_pre, covariate, **kwargs)
     pcr_post = principal_component_regression(X_post, covariate, **kwargs)
 
     if scale:

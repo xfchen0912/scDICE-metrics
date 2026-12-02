@@ -5,15 +5,24 @@
 from __future__ import annotations
 
 import numpy as np
+from scipy import sparse
 from scipy.stats import spearmanr
 
 EPS = 1e-6
 
 
-def pseudobulk_lfc(pert: np.ndarray, ntc: np.ndarray, eps: float = EPS) -> np.ndarray:
+def pseudobulk_lfc(pert: np.ndarray | sparse.spmatrix, ntc: np.ndarray | sparse.spmatrix, eps: float = EPS) -> np.ndarray:
     """log(mean(pert)+eps) - log(mean(ntc)+eps) along gene axis."""
-    mp = np.asarray(pert, dtype=np.float64).mean(axis=0)
-    mn = np.asarray(ntc, dtype=np.float64).mean(axis=0)
+    mp = (
+        np.asarray(pert.mean(axis=0)).ravel().astype(np.float64, copy=False)
+        if sparse.issparse(pert)
+        else np.asarray(pert).mean(axis=0, dtype=np.float64)
+    )
+    mn = (
+        np.asarray(ntc.mean(axis=0)).ravel().astype(np.float64, copy=False)
+        if sparse.issparse(ntc)
+        else np.asarray(ntc).mean(axis=0, dtype=np.float64)
+    )
     return np.log(mp + eps) - np.log(mn + eps)
 
 
