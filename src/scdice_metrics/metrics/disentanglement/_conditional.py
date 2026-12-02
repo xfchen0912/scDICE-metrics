@@ -43,26 +43,35 @@ def _conditioning_array(
 
 def conditional_entropy_bits(y: np.ndarray, w: np.ndarray) -> float:
     """Empirical :math:`H(Y \\mid W)` in bits for discrete ``y`` and conditioning rows ``w``."""
-    y = np.asarray(y).astype(int, copy=False)
-    w = np.asarray(w)
-    if w.ndim == 1:
-        w_keys = [int(v) for v in np.round(w).astype(int)]
+    y_arr = np.asarray(y).astype(np.int64, copy=False).ravel()
+    n = y_arr.shape[0]
+    if n == 0:
+        return 0.0
+
+    w_arr = np.round(np.asarray(w)).astype(np.int64)
+    if w_arr.ndim == 1:
+        _, w_codes, w_counts = np.unique(w_arr, return_inverse=True, return_counts=True)
+    elif w_arr.shape[1] == 0:
+        w_codes = np.zeros(n, dtype=np.int64)
+        w_counts = np.array([n], dtype=np.int64)
     else:
-        w_keys = [tuple(int(v) for v in np.round(row).astype(int)) for row in w]
+        w_c = np.ascontiguousarray(w_arr)
+        row_view = w_c.view(np.dtype((np.void, w_c.dtype.itemsize * w_c.shape[1]))).ravel()
+        _, w_codes, w_counts = np.unique(row_view, return_inverse=True, return_counts=True)
 
-    joint_counts: dict[tuple[int, object], int] = {}
-    w_marginal: dict[object, int] = {}
-    for yi, wi in zip(y, w_keys):
-        joint_counts[(yi, wi)] = joint_counts.get((yi, wi), 0) + 1
-        w_marginal[wi] = w_marginal.get(wi, 0) + 1
+    y_uniq, y_codes = np.unique(y_arr, return_inverse=True)
+    n_y = len(y_uniq)
+    if len(w_counts) <= np.iinfo(np.int64).max // max(n_y, 1):
+        joint_keys = w_codes * n_y + y_codes
+        joint_vals, joint_counts = np.unique(joint_keys, return_counts=True)
+        w_idx = joint_vals // n_y
+    else:
+        pairs = np.column_stack((w_codes, y_codes))
+        pair_view = np.ascontiguousarray(pairs).view(np.dtype((np.void, pairs.dtype.itemsize * 2))).ravel()
+        _, first_idx, joint_counts = np.unique(pair_view, return_index=True, return_counts=True)
+        w_idx = w_codes[first_idx]
 
-    n = len(y)
-    h_cond = 0.0
-    for (yi, wi), n_yw in joint_counts.items():
-        p_yw = n_yw / n
-        p_w = w_marginal[wi] / n
-        if p_yw > 0 and p_w > 0:
-            h_cond -= p_yw * np.log2(p_yw / p_w)
+    h_cond = -np.sum((joint_counts / n) * np.log2(joint_counts / w_counts[w_idx]))
     return float(h_cond)
 
 

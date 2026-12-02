@@ -27,8 +27,8 @@ def pred_lfc_spac_seen_source(
 ) -> np.ndarray:
     """Predicted pseudobulk LFC for one niche record (source patch vs reference source rows)."""
     rows = np.asarray(source_row_indices, dtype=int)
-    pred_b = np.asarray(pred_expr_logcp10k, dtype=np.float64)[rows]
-    ref_b = np.asarray(ref_expr_logcp10k, dtype=np.float64)[rows]
+    pred_b = np.asarray(pred_expr_logcp10k[rows], dtype=np.float64)
+    ref_b = np.asarray(ref_expr_logcp10k[rows], dtype=np.float64)
     out = pseudobulk_lfc(pred_b, ref_b)
     return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
 

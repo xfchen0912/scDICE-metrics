@@ -41,8 +41,8 @@ def naive_predictions_spac_seen(
     gene_ids = np.array([f"g{i}" for i in range(n_genes)], dtype=str)
     s = np.asarray(inputs.source_row_indices, dtype=int)
     r = np.asarray(inputs.reference_row_indices, dtype=int)
-    src = np.asarray(inputs.source_expr_logcp10k, dtype=np.float64)
-    ref = np.asarray(inputs.reference_expr_logcp10k, dtype=np.float64)
+    src = inputs.source_expr_logcp10k
+    ref = inputs.reference_expr_logcp10k
     q = inputs.query_expr_logcp10k
     if q is None:
         q = src[s]

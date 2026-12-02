@@ -90,3 +90,22 @@ def test_search_leiden_resolution_fallback_closest_k():
         )
     assert res >= MIN_LEIDEN_RESOLUTION
     assert abs(len(np.unique(labels)) - 7) <= abs(8 - 7)
+
+
+def test_search_leiden_resolution_builds_igraph_once():
+    import scipy.sparse as sp
+    from scdice_metrics.metrics._clustering import _build_leiden_igraph
+
+    n = 12
+    row = np.arange(n)
+    col = (np.arange(n) + 1) % n
+    mat = sp.csr_matrix((np.ones(n), (row, col)), shape=(n, n))
+
+    with patch(
+        "scdice_metrics.metrics._clustering._build_leiden_igraph",
+        wraps=_build_leiden_igraph,
+    ) as build_mock:
+        res, labels = search_leiden_resolution(mat, target_k=3, res_start=0.5, res_epochs=5)
+    assert build_mock.call_count == 1
+    assert len(labels) == n
+    assert res >= MIN_LEIDEN_RESOLUTION

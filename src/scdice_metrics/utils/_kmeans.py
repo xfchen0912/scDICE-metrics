@@ -9,7 +9,7 @@ from sklearn.utils import check_array
 
 from scdice_metrics._types import IntOrKey
 
-from ._dist import cdist
+from ._dist import _sqeuclidean_cdist
 from ._utils import get_ndarray, validate_seed
 
 
@@ -35,7 +35,7 @@ def _initialize_plus_plus(X: jnp.ndarray, n_clusters: int, key: Array) -> jnp.nd
     key, subkey = jax.random.split(key)
     initial_centroid_idx = jax.random.choice(subkey, n_obs, (1,), replace=False)
     initial_centroid = X[initial_centroid_idx].ravel()
-    dist_sq = jnp.square(cdist(initial_centroid[jnp.newaxis, :], X)).ravel()
+    dist_sq = _sqeuclidean_cdist(initial_centroid[jnp.newaxis, :], X).ravel()
     initial_state = {"min_dist_sq": dist_sq, "centroid": initial_centroid, "key": key}
     n_local_trials = 2 + int(np.log(n_clusters))
 
@@ -47,7 +47,7 @@ def _initialize_plus_plus(X: jnp.ndarray, n_clusters: int, key: Array) -> jnp.nd
         next_centroid_idx_candidates = jax.random.choice(subkey, n_obs, (n_local_trials,), replace=False, p=prob)
         next_centroid_candidates = X[next_centroid_idx_candidates]
         # candidates by observations
-        dist_sq_candidates = jnp.square(cdist(next_centroid_candidates, X))
+        dist_sq_candidates = _sqeuclidean_cdist(next_centroid_candidates, X)
         dist_sq_candidates = jnp.minimum(state["min_dist_sq"][jnp.newaxis, :], dist_sq_candidates)
         candidates_pot = dist_sq_candidates.sum(axis=1)
 
@@ -68,7 +68,7 @@ def _initialize_plus_plus(X: jnp.ndarray, n_clusters: int, key: Array) -> jnp.nd
 @jax.jit
 def _get_dist_labels(X: jnp.ndarray, centroids: jnp.ndarray) -> jnp.ndarray:
     """Get the distance and labels for each observation."""
-    dist = jnp.square(cdist(X, centroids))
+    dist = _sqeuclidean_cdist(X, centroids)
     labels = jnp.argmin(dist, axis=1)
     return dist, labels
 
@@ -161,27 +161,10 @@ class KMeans:
     def _kmeans_full_run(self, X: jnp.ndarray, key: jnp.ndarray) -> jnp.ndarray:
         def _kmeans_step(state):
             centroids, old_inertia, _, n_iter = state
-            # TODO(xfchen0912): Efficiently compute argmin and min simultaneously.
             dist, new_labels = _get_dist_labels(X, centroids)
-            # From https://colab.research.google.com/drive/1AwS4haUx6swF82w3nXr6QKhajdF8aSvA?usp=sharing
-            counts = (new_labels[jnp.newaxis, :] == jnp.arange(self.n_clusters)[:, jnp.newaxis]).sum(
-                axis=1, keepdims=True
-            )
+            counts = jnp.bincount(new_labels, length=self.n_clusters)[:, jnp.newaxis]
             counts = jnp.clip(counts, min=1, max=None)
-            # Sum over points in a centroid by zeroing others out
-            new_centroids = (
-                jnp.sum(
-                    jnp.where(
-                        # axes: (data points, clusters, data dimension)
-                        new_labels[:, jnp.newaxis, jnp.newaxis]
-                        == jnp.arange(self.n_clusters)[jnp.newaxis, :, jnp.newaxis],
-                        X[:, jnp.newaxis, :],
-                        0.0,
-                    ),
-                    axis=0,
-                )
-                / counts
-            )
+            new_centroids = jax.ops.segment_sum(X, new_labels, num_segments=self.n_clusters) / counts
             new_inertia = jnp.sum(jnp.min(dist, axis=1))
             n_iter = n_iter + 1
             return new_centroids, new_inertia, old_inertia, n_iter
@@ -190,7 +173,7 @@ class KMeans:
             _, new_inertia, old_inertia, n_iter = state
             cond1 = jnp.abs(old_inertia - new_inertia) > self.tol
             cond2 = n_iter < self.max_iter
-            return jnp.logical_or(cond1, cond2)[0]
+            return jnp.logical_or(n_iter == 0, jnp.logical_and(cond1, cond2))[0]
 
         centroids = self._initialize(X, self.n_clusters, key)
         # centroids, new_inertia, old_inertia, n_iter

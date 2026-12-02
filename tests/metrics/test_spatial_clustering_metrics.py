@@ -177,3 +177,35 @@ def test_chaos_matches_sdmbench_scaler_and_skip():
     expected = _sdmbench_compute_CHAOS(labels, spatial)
     assert chaos(labels, spatial) == pytest.approx(expected)
     assert chaos(labels, spatial, use_knn=False) == pytest.approx(expected)
+
+
+def test_pas_from_neighbors_and_gt_matching_vectorized():
+    from scdice_metrics.metrics._clustering import _ground_truth_matching_details
+    from scdice_metrics.metrics._spatial_clustering import pas_from_neighbors
+    from scdice_metrics.nearest_neighbors import NeighborsResults
+
+    # Self-index placed at non-zero column to test self-exclusion
+    indices = np.array(
+        [
+            [1, 0, 2, 3],
+            [0, 2, 1, 3],
+            [0, 1, 3, 2],
+            [2, 1, 0, 3],
+        ]
+    )
+    dists = np.ones_like(indices, dtype=float)
+    nr = NeighborsResults(indices=indices, distances=dists)
+    labels = np.array(["A", "A", "B", "B"])
+    # For k=3: cell 0 -> {1(A), 2(B), 3(B)} (2/3 != A -> abnormal);
+    # cell 1 -> {0(A), 2(B), 3(B)} (2/3 != A -> abnormal);
+    # cell 2 -> {0(A), 1(A), 3(B)} (2/3 != B -> abnormal);
+    # cell 3 -> {2(B), 1(A), 0(A)} (2/3 != B -> abnormal);
+    assert pas_from_neighbors(labels, nr, k=3) == pytest.approx(1.0)
+
+    pred = np.array([10, 10, 20, 20, 30])
+    gt = np.array(["X", "X", "Y", "Y", "Y"])
+    relabeled, cat_order, records = _ground_truth_matching_details(pred, gt)
+    assert list(relabeled[:4]) == ["X", "X", "Y", "Y"]
+    assert relabeled[4] == "__unmatched_0"
+    assert cat_order == ["Y", "X", "__unmatched_0"]
+    assert len(records) == 3

@@ -145,3 +145,14 @@ def test_drf_ctrl_deltactrl_uses_mean_baseline():
     deltactrl_ceiling = ctrl_ctrl["drf_ctrl_ceiling"].dropna().iloc[0]
     assert deltactrl_ceiling == pytest.approx(0.4571, rel=1e-3)
     assert np.isfinite(ctrl_ctrl["drf_ctrl"].dropna().iloc[0])
+
+
+def test_nir_scores_vectorized_parity():
+    from scdice_metrics.metrics._cellsimbench import nir_scores
+
+    truth = pd.DataFrame([[0.0, 0.0], [5.0, 0.0], [0.0, 5.0]], index=["P1", "P2", "P3"])
+    pred = pd.DataFrame([[0.1, 0.0], [4.9, 0.0], [4.9, 0.1]], index=["P1", "P2", "P3"])
+    scores = nir_scores(pred, truth)
+    assert scores["P1"] == pytest.approx(1.0)
+    assert scores["P2"] == pytest.approx(1.0)
+    assert scores["P3"] == pytest.approx(0.0)

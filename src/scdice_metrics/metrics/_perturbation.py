@@ -99,13 +99,12 @@ def calculate_centroid_accuracies(
     distances = cdist(agg_post_pred_df.values, post_gt_all_df.values, metric="euclidean")
     dist_df = pd.DataFrame(distances, index=agg_post_pred_df.index, columns=post_gt_all_df.index)
 
-    index = [g for g in dist_df.index.get_level_values(0) if g in dist_df.columns]
-    multiindex = [(g, m) for g, m in dist_df.index if g in dist_df.columns]
-    col_idxs = [int(np.flatnonzero(dist_df.columns.values == g)[0]) for g in index]
-    self_distances = np.diag(dist_df.iloc[np.arange(len(dist_df)), col_idxs])
-    self_distances_df = pd.DataFrame(self_distances, index=pd.MultiIndex.from_tuples(multiindex))
-    if not np.all(dist_df.index == self_distances_df.index):
+    row_conds = dist_df.index.get_level_values(0)
+    col_idxs_all = dist_df.columns.get_indexer(row_conds)
+    if not np.all(col_idxs_all >= 0):
         raise ValueError("Index alignment failed between distance matrix and self-distances.")
+    self_distances = distances[np.arange(len(distances)), col_idxs_all]
+    self_distances_df = pd.DataFrame(self_distances, index=dist_df.index)
 
     scores: dict[str, pd.Series] = {}
     methods = agg_post_pred_df.index.get_level_values(1).unique()

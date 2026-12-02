@@ -45,9 +45,19 @@ def cdist(x: np.ndarray, y: np.ndarray, metric: Literal["euclidean", "cosine"] =
     if metric not in ["euclidean", "cosine"]:
         raise ValueError("Invalid metric choice, must be one of ['euclidean' or 'cosine'].")
     if metric == "cosine":
-        return jax.vmap(lambda x1: jax.vmap(lambda y1: _cosine_distance(x1, y1))(y))(x)
-    else:
-        return jax.vmap(lambda x1: jax.vmap(lambda y1: _euclidean_distance(x1, y1))(y))(x)
+        x_norm = jnp.linalg.norm(x, axis=1, keepdims=True)
+        y_norm = jnp.linalg.norm(y, axis=1, keepdims=True)
+        sim = (x @ y.T) / (x_norm * y_norm.T)
+        return jnp.clip(1.0 - sim, 0.0, 2.0)
+    diff = x[:, jnp.newaxis, :] - y[jnp.newaxis, :, :]
+    return jnp.sqrt(jnp.sum(diff * diff, axis=-1))
+
+
+@jax.jit
+def _sqeuclidean_cdist(x: jnp.ndarray, y: jnp.ndarray) -> jnp.ndarray:
+    """Squared Euclidean pairwise distance without float32 cancellation."""
+    diff = x[:, jnp.newaxis, :] - y[jnp.newaxis, :, :]
+    return jnp.sum(diff * diff, axis=-1)
 
 
 @jax.jit

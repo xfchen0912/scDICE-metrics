@@ -46,3 +46,27 @@ def test_observed_lfc_spac_seen_patch_niche_synthetic(tmp_path: Path) -> None:
     assert out is not None
     assert out.shape == (g,)
     assert np.isfinite(out).all()
+
+
+def test_load_patch_roles_cache_and_invalidation(tmp_path):
+    import anndata as ad
+    from scdice_metrics.metrics.spatial_lfc._spac_obs_ref import (
+        _load_patch_npz_cached,
+        load_patch_roles,
+    )
+
+    _load_patch_npz_cached.cache_clear()
+    holdout_dir = tmp_path / "patch_holdout"
+    holdout_dir.mkdir()
+    npz_path = holdout_dir / "S1.npz"
+    obs_names = np.array(["c0", "c1", "c2"])
+    np.savez(npz_path, obs_name=obs_names, role=np.array([0, 1, 2]))
+
+    adata = ad.AnnData(np.zeros((3, 2)))
+    adata.obs_names = ["c2", "c0", "c1"]
+
+    r1 = load_patch_roles(tmp_path, "S1", adata)
+    r2 = load_patch_roles(tmp_path, "S1", adata)
+    assert np.array_equal(r1, [2, 0, 1])
+    assert np.array_equal(r2, [2, 0, 1])
+    assert _load_patch_npz_cached.cache_info().hits >= 1

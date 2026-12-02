@@ -12,6 +12,7 @@ from anndata import AnnData
 from scdice_metrics.metrics._clustering import (
     ClusterLabelStyle,
     ClusterOrder,
+    _ground_truth_matching_details,
     apply_cluster_order,
     cluster_labels_kmeans,
     cluster_labels_leiden,
@@ -184,6 +185,7 @@ def _log_embedding_cluster_result(
     category_order: list[str] | None,
     ground_truth: np.ndarray | None,
     reused: bool,
+    matching_records: list[dict[str, object]] | None = None,
 ) -> None:
     if reused:
         logger.info(
@@ -202,6 +204,7 @@ def _log_embedding_cluster_result(
             prepare_cfg.cluster_order,
             ground_truth=ground_truth,
             label_style=prepare_cfg.cluster_label_style,
+            matching_records=matching_records,
         ),
     ]
     if category_order is not None:
@@ -438,12 +441,21 @@ def prepare_spatial_clusters(
             embedding_neighbors=neigh,
             spatial_neighbors=spatial_neighbors,
         )
-        ordered_labels, category_order = apply_cluster_order(
-            raw_labels,
-            order=prepare_cfg.cluster_order,
-            ground_truth=ground_truth,
-            label_style=prepare_cfg.cluster_label_style,
-        )
+        effective_order = resolve_effective_cluster_order(prepare_cfg.cluster_order, ground_truth)
+        matching_records: list[dict[str, object]] | None = None
+        if effective_order == "ground_truth" and ground_truth is not None:
+            ordered_labels, category_order, matching_records = _ground_truth_matching_details(
+                raw_labels,
+                ground_truth,
+                label_style=prepare_cfg.cluster_label_style,
+            )
+        else:
+            ordered_labels, category_order = apply_cluster_order(
+                raw_labels,
+                order=prepare_cfg.cluster_order,
+                ground_truth=ground_truth,
+                label_style=prepare_cfg.cluster_label_style,
+            )
         if (
             prepare_cfg.cluster_order == "ground_truth"
             and prepare_cfg.cluster_label_style == "ground_truth_name"
@@ -463,6 +475,7 @@ def prepare_spatial_clusters(
                 category_order=category_order,
                 ground_truth=ground_truth,
                 reused=False,
+                matching_records=matching_records,
             )
 
     if prepare_cfg.log_prepare:

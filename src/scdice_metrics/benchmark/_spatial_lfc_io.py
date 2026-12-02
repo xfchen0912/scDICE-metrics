@@ -21,10 +21,10 @@ def task_from_pm_seen_npz(
     record: dict[str, Any],
     cohort_ids: tuple[str, ...] = ("local_smoke_pm",),
 ) -> SpatialLFCTask:
-    arrays = np.load(npz_path)
-    pred = np.asarray(arrays["pred_lfc"], dtype=np.float64)
-    obs_r = np.asarray(arrays["obs_lfc_reported"], dtype=np.float64)
-    obs_h = np.asarray(arrays["obs_lfc_harness"], dtype=np.float64)
+    with np.load(npz_path) as arrays:
+        pred = np.asarray(arrays["pred_lfc"], dtype=np.float64)
+        obs_r = np.asarray(arrays["obs_lfc_reported"], dtype=np.float64)
+        obs_h = np.asarray(arrays["obs_lfc_harness"], dtype=np.float64)
     gene_ids = _placeholder_gene_ids(pred.size)
     task_id = f"{record['gene']}__slide_{record['slide']}__{record['niche_key']}"
     return SpatialLFCTask(
@@ -50,9 +50,9 @@ def task_from_spac_seen_npz(
     method: str = "concert_seen",
     cohort_ids: tuple[str, ...] = ("local_smoke_spac_1-1",),
 ) -> SpatialLFCTask:
-    arrays = np.load(npz_path)
-    pred = np.asarray(arrays["pred_lfc"], dtype=np.float64)
-    obs = np.asarray(arrays["obs_lfc"], dtype=np.float64)
+    with np.load(npz_path) as arrays:
+        pred = np.asarray(arrays["pred_lfc"], dtype=np.float64)
+        obs = np.asarray(arrays["obs_lfc"], dtype=np.float64)
     gene_ids = _placeholder_gene_ids(pred.size)
     task_id = f"{record['gene']}__slide_{record['slide']}__niche_{record['niche_key']}"
     return SpatialLFCTask(
@@ -76,9 +76,9 @@ def task_from_pm_unseen_npz(
     record: dict[str, Any],
     cohort_ids: tuple[str, ...] = ("local_smoke_2",),
 ) -> SpatialLFCTask:
-    arrays = np.load(npz_path)
-    pred = np.asarray(arrays["pred_lfc"], dtype=np.float64)
-    obs = np.asarray(arrays["obs_lfc"], dtype=np.float64)
+    with np.load(npz_path) as arrays:
+        pred = np.asarray(arrays["pred_lfc"], dtype=np.float64)
+        obs = np.asarray(arrays["obs_lfc"], dtype=np.float64)
     gene_ids = _placeholder_gene_ids(pred.size)
     task_id = f"{record['gene']}__slide_{record['slide']}__unseen"
     return SpatialLFCTask(

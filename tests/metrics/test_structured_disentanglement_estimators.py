@@ -134,3 +134,40 @@ def test_concat_mig_returns_metadata():
     )
     assert out["estimator"] == "histogram"
     assert set(out) >= {"concat_mig", "block_ids", "factor_names", "gap_per_target"}
+
+
+def test_mixed_ksg_mi_vectorized_parity():
+    import scipy.spatial as ss
+    from scipy.special import digamma
+    from scdice_metrics.metrics._disentanglement import mixed_ksg_mi
+
+    def _ref_mixed_ksg(x, y, k=5):
+        n = len(x)
+        x = x.reshape(n, -1)
+        y = y.reshape(n, -1)
+        data = np.concatenate((x, y), axis=1)
+        t_xy, t_x, t_y = ss.cKDTree(data), ss.cKDTree(x), ss.cKDTree(y)
+        d = [t_xy.query(pt, k + 1, p=float("inf"))[0][k] for pt in data]
+        est = 0.0
+        for i in range(n):
+            if d[i] == 0:
+                lk = len(t_xy.query_ball_point(data[i], 1e-15, p=float("inf")))
+                nx = len(t_x.query_ball_point(x[i], 1e-15, p=float("inf")))
+                ny = len(t_y.query_ball_point(y[i], 1e-15, p=float("inf")))
+            else:
+                lk = k
+                nx = len(t_x.query_ball_point(x[i], d[i] - 1e-15, p=float("inf")))
+                ny = len(t_y.query_ball_point(y[i], d[i] - 1e-15, p=float("inf")))
+            est += (digamma(lk) + np.log(n) - digamma(nx) - digamma(ny)) / n
+        return float(est)
+
+    rng = np.random.default_rng(42)
+    y_1d = rng.integers(0, 4, size=120)
+    x = rng.normal(size=(120, 3)) + y_1d[:, None] * 0.8
+    # Include exact duplicate rows to exercise knn_distance == 0 branch
+    x[:5] = x[0]
+    y_1d[:5] = y_1d[0]
+    assert mixed_ksg_mi(x, y_1d, k=5) == pytest.approx(_ref_mixed_ksg(x, y_1d, k=5))
+
+    y_2d = np.column_stack([y_1d, rng.integers(0, 3, size=120)])
+    assert mixed_ksg_mi(x, y_2d, k=5) == pytest.approx(_ref_mixed_ksg(x, y_2d, k=5))

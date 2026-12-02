@@ -122,22 +122,29 @@ def mixed_ksg_mi(x: np.ndarray, y: np.ndarray, k: int = 5) -> float:
     data = np.concatenate((x, y), axis=1)
     tree_xy = ss.cKDTree(data)
     tree_x = ss.cKDTree(x)
-    tree_y = ss.cKDTree(y)
 
-    knn_distances = [tree_xy.query(point, k + 1, p=float("inf"))[0][k] for point in data]
-    estimate = 0.0
+    knn_distances = np.asarray(tree_xy.query(data, k=k + 1, p=float("inf"))[0], dtype=float)[:, k]
+    zero_mask = knn_distances == 0.0
+    radii = np.where(zero_mask, 1e-15, knn_distances - 1e-15)
 
-    for idx in range(n_samples):
-        local_k = k
-        if knn_distances[idx] == 0:
-            local_k = len(tree_xy.query_ball_point(data[idx], 1e-15, p=float("inf")))
-            n_x = len(tree_x.query_ball_point(x[idx], 1e-15, p=float("inf")))
-            n_y = len(tree_y.query_ball_point(y[idx], 1e-15, p=float("inf")))
-        else:
-            n_x = len(tree_x.query_ball_point(x[idx], knn_distances[idx] - 1e-15, p=float("inf")))
-            n_y = len(tree_y.query_ball_point(y[idx], knn_distances[idx] - 1e-15, p=float("inf")))
-        estimate += (digamma(local_k) + np.log(n_samples) - digamma(n_x) - digamma(n_y)) / n_samples
+    local_k = np.full(n_samples, k, dtype=np.int64)
+    if np.any(zero_mask):
+        local_k[zero_mask] = tree_xy.query_ball_point(
+            data[zero_mask], 1e-15, p=float("inf"), return_length=True
+        )
 
+    n_x = tree_x.query_ball_point(x, radii, p=float("inf"), return_length=True)
+    if y.shape[1] == 1:
+        y_1d = y[:, 0]
+        y_sorted = np.sort(y_1d)
+        n_y = np.searchsorted(y_sorted, y_1d + radii, side="right") - np.searchsorted(
+            y_sorted, y_1d - radii, side="left"
+        )
+    else:
+        tree_y = ss.cKDTree(y)
+        n_y = tree_y.query_ball_point(y, radii, p=float("inf"), return_length=True)
+
+    estimate = np.mean(digamma(local_k) + np.log(n_samples) - digamma(n_x) - digamma(n_y))
     return float(estimate)
 
 

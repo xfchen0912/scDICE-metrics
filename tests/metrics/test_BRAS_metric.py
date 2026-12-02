@@ -345,3 +345,26 @@ def test_silhouette_batch_cosine_mean_other():
         between_cluster_distances="mean_other",
     )
     assert np.allclose(score, score_no)
+
+
+def test_silhouette_samples_cosine_all_modes_and_edge_cases():
+    X, labels = dummy_x_labels()
+    for mode in ("nearest", "mean_other", "furthest"):
+        got = scdice_metrics.utils.silhouette_samples(
+            X, labels, metric="cosine", between_cluster_distances=mode
+        )
+        expected = silhouette_samples_custom(X, labels, metric="cosine", between_cluster_distances=mode)
+        assert np.allclose(got, expected, atol=1e-6)
+
+    # Singleton cluster should produce 0.0 for the singleton sample
+    X_sing = np.vstack([X[:10], np.array([[10.0] + [0.0] * (X.shape[1] - 1)])])
+    labels_sing = np.concatenate([labels[:10], np.array([99])])
+    got_sing = scdice_metrics.utils.silhouette_samples(X_sing, labels_sing, metric="cosine")
+    assert got_sing[-1] == 0.0
+
+    # Zero-norm row triggers fallback cleanly without NaN
+    X_zero = X[:12].copy()
+    X_zero[0] = 0.0
+    got_zero = scdice_metrics.utils.silhouette_samples(X_zero, labels[:12], metric="cosine")
+    assert got_zero.shape == (12,)
+    assert np.all(np.isfinite(got_zero))

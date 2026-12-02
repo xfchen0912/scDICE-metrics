@@ -57,17 +57,16 @@ def pas_from_neighbors(
         raise ValueError("`k` must be >= 1.")
     k_eff = min(k, n_cells - 1, spatial_neighbors.n_neighbors - 1)
 
-    abnormal_count = 0
-    for i in range(n_cells):
-        nn_idx = spatial_neighbors.indices[i]
-        nn_labels = labels_arr[nn_idx]
-        keep = nn_idx != i
-        if not np.any(keep):
-            continue
-        nn_labels = nn_labels[keep][:k_eff]
-        if np.mean(nn_labels != labels_arr[i]) > 0.5:
-            abnormal_count += 1
-    return abnormal_count / float(n_cells)
+    idx = spatial_neighbors.indices
+    rows = np.arange(n_cells)[:, np.newaxis]
+    is_self = idx == rows
+    order = np.argsort(is_self, axis=1, kind="stable")
+    nn_idx = np.take_along_axis(idx, order, axis=1)[:, :k_eff]
+    keep = np.take_along_axis(~is_self, order, axis=1)[:, :k_eff]
+    valid_counts = keep.sum(axis=1)
+    mismatch = (labels_arr[nn_idx] != labels_arr[:, np.newaxis]) & keep
+    abnormal = (valid_counts > 0) & (mismatch.sum(axis=1) > 0.5 * valid_counts)
+    return float(np.mean(abnormal))
 
 
 def _pas_cdist(labels: np.ndarray, spatial_arr: np.ndarray, k: int, chunk_size: int = 100_000) -> float:
@@ -166,7 +165,7 @@ def _chaos_kdtree(labels_arr: np.ndarray, spatial_arr: np.ndarray) -> float:
         if cluster_spatial.shape[0] <= 2:
             continue
         tree = cKDTree(cluster_spatial)
-        nn_dists, _ = tree.query(cluster_spatial, k=2)
+        nn_dists, _ = tree.query(cluster_spatial, k=2, workers=-1)
         dist_sum += float(nn_dists[:, 1].sum())
     return dist_sum / float(spatial_arr.shape[0])
 

@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import scdice_metrics
 
@@ -66,3 +67,32 @@ def test_conditional_smi_unordered_categorical_w_no_spurious_mi():
     out = scdice_metrics.conditional_smi(z_noise, y, ["w"], factors, cv_splits=3, random_state=0)
     assert np.isfinite(out["c_smi"])
     assert out["c_smi"] < 0.05
+
+
+def test_conditional_entropy_bits_vectorized_parity():
+    from scdice_metrics.metrics.disentanglement._conditional import conditional_entropy_bits
+
+    def _ref_h_cond(y_arr, w_arr):
+        y_int = np.asarray(y_arr, dtype=int).ravel()
+        w_np = np.asarray(w_arr)
+        w_keys = (
+            [int(v) for v in np.round(w_np).astype(int)]
+            if w_np.ndim == 1
+            else [tuple(int(v) for v in np.round(r).astype(int)) for r in w_np]
+        )
+        joint, marg = {}, {}
+        for yi, wi in zip(y_int, w_keys):
+            joint[(yi, wi)] = joint.get((yi, wi), 0) + 1
+            marg[wi] = marg.get(wi, 0) + 1
+        n = len(y_int)
+        return float(-sum((c / n) * np.log2(c / marg[wi]) for (_, wi), c in joint.items()))
+
+    rng = np.random.default_rng(123)
+    y = rng.integers(0, 5, size=200)
+    w_1d = rng.integers(0, 4, size=200).astype(float) + rng.normal(scale=0.05, size=200)
+    w_2d = rng.integers(0, 3, size=(200, 3))
+    w_empty = np.empty((200, 0))
+
+    assert conditional_entropy_bits(y, w_1d) == pytest.approx(_ref_h_cond(y, w_1d))
+    assert conditional_entropy_bits(y, w_2d) == pytest.approx(_ref_h_cond(y, w_2d))
+    assert conditional_entropy_bits(y, w_empty) == pytest.approx(_ref_h_cond(y, w_empty))

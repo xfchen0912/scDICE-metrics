@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import functools
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from ._core import pseudobulk_lfc
 from ._perturbmap_ref import to_axis
@@ -30,6 +32,13 @@ def patch_holdout_npz_path(prepared_or_holdout_root: Path, slide_id: str) -> Pat
     return root / "patch_holdout" / f"{slide_id}.npz"
 
 
+@functools.lru_cache(maxsize=64)
+def _load_patch_npz_cached(path_str: str, mtime_ns: int) -> tuple[np.ndarray, np.ndarray]:
+    _ = mtime_ns
+    with np.load(path_str, allow_pickle=True) as d:
+        return d["obs_name"].astype(str), np.asarray(d["role"], dtype=int)
+
+
 def load_patch_roles(
     holdout_root: Path,
     slide_id: str,
@@ -38,16 +47,13 @@ def load_patch_roles(
     path = patch_holdout_npz_path(holdout_root, slide_id)
     if not path.is_file():
         return None
-    d = np.load(path, allow_pickle=True)
+    npz_obs, role = _load_patch_npz_cached(str(path), path.stat().st_mtime_ns)
     obs = np.asarray(adata.obs_names)
-    npz_obs = d["obs_name"].astype(str)
-    role = np.asarray(d["role"], dtype=int)
     if np.array_equal(obs, npz_obs):
         return role
-    pos = {n: i for i, n in enumerate(npz_obs)}
-    if not all(n in pos for n in obs):
+    order = pd.Index(npz_obs).get_indexer(obs)
+    if np.any(order < 0):
         raise ValueError(f"patch holdout {path} obs_names do not cover slide {slide_id}")
-    order = np.array([pos[n] for n in obs], dtype=int)
     return role[order]
 
 
@@ -71,14 +77,13 @@ def observed_lfc_spac_seen_patch_niche(
     una_mask = np.isin(canon, list(UNASSIGNED_LABELS | {"unassigned"}))
 
     ko_idx = np.where((canon == gene) & (bin_id == niche_bin))[0]
-    una_b = np.where(una_mask & (bin_id == niche_bin))[0]
+    una_b_mask = una_mask & (bin_id == niche_bin)
 
     if exclude_patch_holdout:
         role = load_patch_roles(holdout_root, slide_id, adata)
         if role is not None:
-            exclude = set(np.where(np.isin(role, (1, 2)) & una_mask)[0].tolist())
-            if exclude:
-                una_b = np.array([i for i in una_b if i not in exclude], dtype=int)
+            una_b_mask &= ~np.isin(role, (1, 2))
+    una_b = np.where(una_b_mask)[0]
 
     if len(ko_idx) < min_g_cells or len(una_b) < min_g_cells:
         return None

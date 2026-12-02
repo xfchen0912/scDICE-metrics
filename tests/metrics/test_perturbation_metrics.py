@@ -120,3 +120,35 @@ def test_score_centroids_shapes_and_labels():
     assert np.array_equal(labels[:, 1], [0, 0, 1])
     assert set(scores_dict.keys()) == {"M1", "M2"}
     assert scores_dict["M1"].shape == (3, 2)
+
+
+def test_calculate_centroid_accuracies_indexing():
+    from scdice_metrics.metrics._perturbation import calculate_centroid_accuracies
+
+    genes = ["g1", "g2"]
+    perts = ["P1", "P2", "P3"]
+    post_gt = pd.DataFrame(
+        [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]],
+        index=perts,
+        columns=genes,
+    )
+    pred = pd.DataFrame(
+        [
+            [0.1, 0.0],   # (P1, good)
+            [10.0, 0.0],  # (P1, bad)
+            [9.9, 0.0],   # (P2, good)
+            [0.0, 0.0],   # (P2, bad)
+            [0.0, 9.9],   # (P3, good)
+            [0.0, 9.9],   # (P3, bad)
+        ],
+        index=pd.MultiIndex.from_product([perts, ["good", "bad"]], names=["condition", "method"]),
+        columns=genes,
+    )
+    acc = calculate_centroid_accuracies(pred, post_gt)
+    assert np.allclose(acc["good"].values, [1.0, 1.0, 1.0])
+    assert acc.loc["P1", "bad"] == pytest.approx(0.5)
+
+    pred_missing = pred.copy()
+    pred_missing.index = pd.MultiIndex.from_tuples([("MISSING", "good")] + list(pred.index[1:]))
+    with pytest.raises(ValueError, match="Index alignment failed"):
+        calculate_centroid_accuracies(pred_missing, post_gt)

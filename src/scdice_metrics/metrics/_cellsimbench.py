@@ -448,10 +448,10 @@ def nir_scores(
         pred_cov = predictions.loc[valid]
         truth_cov = ground_truth.loc[valid]
         dist = cdist(pred_cov.values, truth_cov.values, metric=metric)
-        for i, pert_key in enumerate(valid):
-            correct = dist[i, i]
-            comparisons = [1 if correct < dist[i, j] else 0 for j in range(len(valid)) if j != i]
-            scores[pert_key] = float(np.mean(comparisons)) if comparisons else float(np.nan)
+        diag = np.diag(dist)[:, np.newaxis]
+        row_scores = (diag < dist).sum(axis=1) / float(len(valid) - 1)
+        for pert_key, score in zip(valid, row_scores):
+            scores[pert_key] = float(score)
     return scores
 
 

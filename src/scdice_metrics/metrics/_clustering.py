@@ -10,6 +10,7 @@ from typing import Literal
 
 import igraph
 import numpy as np
+import scipy.sparse
 from scipy.optimize import linear_sum_assignment
 from scipy.sparse import spmatrix
 
@@ -58,8 +59,11 @@ def _ground_truth_matching_details(
     if pred_arr.shape[0] != gt_arr.shape[0]:
         raise ValueError("`pred_labels` and `ground_truth` must have the same length.")
 
-    pred_unique, pred_counts = np.unique(pred_arr, return_counts=True)
-    ordered_gt, gt_counts_ordered = ground_truth_categories_by_cell_count(gt_arr)
+    pred_unique, pred_inv, pred_counts = np.unique(pred_arr, return_inverse=True, return_counts=True)
+    gt_unique, gt_inv_raw, gt_counts_raw = np.unique(gt_arr, return_inverse=True, return_counts=True)
+    gt_order = sorted(range(len(gt_unique)), key=lambda i: (-gt_counts_raw[i], str(gt_unique[i])))
+    ordered_gt = gt_unique[gt_order]
+    gt_counts_ordered = gt_counts_raw[gt_order]
 
     n_pred = len(pred_unique)
     n_gt = len(ordered_gt)
@@ -71,11 +75,14 @@ def _ground_truth_matching_details(
         ordered = reorder_cluster_labels(pred_arr, order="cell_count")
         return ordered, [], records
 
-    pred_index = {label: i for i, label in enumerate(pred_unique)}
-    gt_index = {label: i for i, label in enumerate(ordered_gt)}
-    overlap = np.zeros((n_pred, n_gt), dtype=float)
-    for pred_label, gt_label in zip(pred_arr, gt_arr):
-        overlap[pred_index[pred_label], gt_index[gt_label]] += 1.0
+    inv_order = np.empty(n_gt, dtype=np.int64)
+    inv_order[gt_order] = np.arange(n_gt, dtype=np.int64)
+    gt_inv = inv_order[gt_inv_raw]
+    overlap = (
+        np.bincount(pred_inv * n_gt + gt_inv, minlength=n_pred * n_gt)
+        .reshape(n_pred, n_gt)
+        .astype(float)
+    )
 
     # Maximize shared cells (``crosstab`` + ``linear_sum_assignment(-conf)``).
     cost = -overlap
@@ -139,7 +146,8 @@ def _ground_truth_matching_details(
         )
         extra_idx += 1
 
-    new_labels = np.vectorize(mapping.get)(pred_arr)
+    remap_arr = np.array([mapping[label] for label in pred_unique])
+    new_labels = remap_arr[pred_inv]
     if label_style == "ground_truth_name":
         category_order = [str(x) for x in ordered_gt] + [str(x) for x in extra_categories]
     else:
@@ -153,6 +161,7 @@ def explain_cluster_order(
     order: ClusterOrder,
     ground_truth: np.ndarray | None = None,
     label_style: ClusterLabelStyle = "ground_truth_name",
+    matching_records: list[dict[str, object]] | None = None,
 ) -> list[str]:
     """Build human-readable lines describing how cluster labels were relabeled."""
     effective = resolve_effective_cluster_order(order, ground_truth)
@@ -168,7 +177,9 @@ def explain_cluster_order(
 
     if effective == "ground_truth" and ground_truth is not None:
         lines.append(f"cluster_label_style: {label_style}")
-        _, _, records = _ground_truth_matching_details(raw_labels, ground_truth, label_style=label_style)
+        records = matching_records
+        if records is None:
+            _, _, records = _ground_truth_matching_details(raw_labels, ground_truth, label_style=label_style)
         lines.append("ground-truth overlap matching:")
         for record in records:
             if record["match_type"] == "ground_truth_overlap":
@@ -297,7 +308,7 @@ def reorder_cluster_labels(
     if order == "none":
         return labels_arr.copy()
 
-    unique, counts = np.unique(labels_arr, return_counts=True)
+    unique, inv, counts = np.unique(labels_arr, return_inverse=True, return_counts=True)
     count_by_label = {label: int(count) for label, count in zip(unique, counts)}
 
     if order == "cell_count":
@@ -320,7 +331,8 @@ def reorder_cluster_labels(
         sorted_labels = ordered + remaining
 
     mapping = {label: idx for idx, label in enumerate(sorted_labels)}
-    return np.vectorize(mapping.get)(labels_arr)
+    remap_arr = np.array([mapping[label] for label in unique])
+    return remap_arr[inv]
 
 
 def apply_cluster_order(
@@ -378,12 +390,25 @@ def compute_clustering_kmeans(
     return np.asarray(kmeans.labels_)
 
 
-def compute_clustering_leiden(connectivity_graph: spmatrix, resolution: float, seed: int = 42) -> np.ndarray:
+def _build_leiden_igraph(connectivity_graph: spmatrix) -> igraph.Graph:
+    g = igraph.Graph.Weighted_Adjacency(connectivity_graph, mode="directed")
+    g.to_undirected(mode="each")
+    return g
+
+
+def compute_clustering_leiden(
+    connectivity_graph: spmatrix | igraph.Graph,
+    resolution: float,
+    seed: int = 42,
+) -> np.ndarray:
     resolution = float(np.clip(resolution, MIN_LEIDEN_RESOLUTION, MAX_LEIDEN_RESOLUTION))
     rng = random.Random(seed)
     igraph.set_random_number_generator(rng)
-    g = igraph.Graph.Weighted_Adjacency(connectivity_graph, mode="directed")
-    g.to_undirected(mode="each")
+    g = (
+        connectivity_graph
+        if isinstance(connectivity_graph, igraph.Graph)
+        else _build_leiden_igraph(connectivity_graph)
+    )
     clustering = g.community_leiden(objective_function="modularity", weights="weight", resolution=resolution)
     return np.asarray(clustering.membership)
 
@@ -437,10 +462,15 @@ def search_leiden_resolution(
 
     min_resolution = float(min_resolution)
     max_resolution = float(max_resolution)
+    graph = (
+        _build_leiden_igraph(connectivity_graph)
+        if scipy.sparse.issparse(connectivity_graph)
+        else connectivity_graph
+    )
     candidates: list[tuple[float, np.ndarray, int]] = []
 
     res = _clamp_resolution(res_start)
-    labels = compute_clustering_leiden(connectivity_graph, res, seed=seed)
+    labels = compute_clustering_leiden(graph, res, seed=seed)
     _register_candidate(candidates, res, labels)
     if len(np.unique(labels)) == target_k:
         return res, labels
@@ -450,7 +480,7 @@ def search_leiden_resolution(
     while old_k != target_k and run <= res_epochs:
         old_sign = 1 if old_k < target_k else -1
         res = _clamp_resolution(res + res_step * old_sign)
-        labels = compute_clustering_leiden(connectivity_graph, res, seed=seed)
+        labels = compute_clustering_leiden(graph, res, seed=seed)
         _register_candidate(candidates, res, labels)
         new_k = len(np.unique(labels))
         if new_k == target_k:
@@ -468,7 +498,7 @@ def search_leiden_resolution(
         grid_res = float(grid_res)
         if any(abs(c[0] - grid_res) < 1e-9 for c in candidates):
             continue
-        grid_labels = compute_clustering_leiden(connectivity_graph, grid_res, seed=seed)
+        grid_labels = compute_clustering_leiden(graph, grid_res, seed=seed)
         _register_candidate(candidates, grid_res, grid_labels)
 
     best_res, best_labels, best_k = _pick_closest_candidate(candidates, target_k)
